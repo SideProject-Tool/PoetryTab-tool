@@ -2,7 +2,7 @@
  * 看板卡片部件：瓷贴（书签/文件夹）+ 三种卡片（分组 / iframe 小部件 / 待办清单）。
  * 纯展示 + 回调，布局与拖拽由 BookmarkBoard 编排。
  */
-import { useState, useEffect, useRef, memo } from "react";
+import { useState, useEffect, useRef, useMemo, memo } from "react";
 import {
   IoOpenOutline as OpenIcon,
   IoTrashOutline as TrashIcon,
