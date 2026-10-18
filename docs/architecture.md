@@ -89,6 +89,12 @@ worker/src/worker.js       同步 API 全部实现（部署源）
 - 浏览器跨域读不了第三方页面标题/图标（CORS）；国内直连 Google/DDG 图标服务不可靠
 - Worker 统一代理 + R2 缓存 30 天 + 限流；浏览器 HTTP 缓存（命中 30 天 / 404 负缓存 1 天）让重复打开零请求，双端行为一致
 
+### 6. 请求超时与登录重试：手动 AbortController + 换挑战重试
+
+- 超时不用 `AbortSignal.timeout`：iOS 第三方浏览器（Edge/Chrome iOS 等 WKWebView 壳）里该信号不触发，请求被网络黑洞吞掉时 fetch 永不落定——登录曾永久卡在「正在登录…」且无任何报错（2026-10 线上实锤）
+- 登录链路网络级失败自动换新挑战整体重试一次：直连 Cloudflare 边缘偶发黑洞，两次尝试把单次点击成功率从 p 提到 1−(1−p)²；确定性结果（400/401）不重试
+- 排障通道：网页版带 `?debug=1` 打开激活页面内调试控制台（fetch/PBKDF2 计时 + 异常捕获 + 一键复制），是无 Mac 时排查 iOS Safari/WKWebView 的唯一 console（见 AGENTS「改动后验证」）
+
 ## 四、性能策略清单
 
 | 策略 | 位置 | 收益 |

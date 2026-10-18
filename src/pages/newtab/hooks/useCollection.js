@@ -23,6 +23,9 @@ import { countLinks, mergeImportedTree } from "../services/bookmarks";
  * 认证流程（密码永不明文传输/存储）：
  *   注册  客户端生成随机盐 → PBKDF2-SHA256(密码, 盐, 600k) → authKey 提交
  *   登录  /api/challenge 拿一次性挑战 + 盐 → 重派生 authKey → HMAC(authKey, challenge) 应答
+ *         网络级失败自动换新挑战重试一次（iOS 第三方浏览器直连云边缘常黑洞）
+ *   超时  所有 API 统一 15s，用手动 AbortController+setTimeout（iOS WKWebView 壳浏览器里
+ *         AbortSignal.timeout 不触发，请求黑洞时 fetch 永不落定，曾致登录永久卡死）
  *   会话  登录后持无状态令牌（30 天），此后数据读写仅凭令牌
  *
  * 多设备/多标签页并发策略：
@@ -89,13 +92,20 @@ async function deriveAuthKey(password, saltHex, iterations) {
 
 /* ---------- API（统一 15s 超时） ---------- */
 async function fetchJson(url, init = {}) {
+  // 超时必须用手动 AbortController+setTimeout，不能用 AbortSignal.timeout：
+  // iOS 第三方浏览器（Edge/Chrome 等 WKWebView 壳）里该信号不触发，请求被网络黑洞
+  // 吞掉时 fetch 永不落定，登录会永远卡在「正在登录…」且无任何报错
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), FETCH_TIMEOUT);
   try {
-    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(FETCH_TIMEOUT) });
+    const res = await fetch(url, { ...init, signal: ac.signal });
     let json = null;
     try { json = await res.json(); } catch { /* 非 JSON 响应 */ }
     return { status: res.status, json };
   } catch {
     return { status: 0, json: null }; // 网络不可达/超时
+  } finally {
+    clearTimeout(timer);
   }
 }
 async function apiPost(path, body) {
@@ -553,65 +563,72 @@ export function useCollection() {
     };
   }, []);
 
-  /* 登录：挑战应答式 */
+  /* 登录：挑战应答式。挑战/登录遇到网络级失败（超时/黑洞，iOS 第三方浏览器直连云边缘时常见）
+     会整体换新挑战重试一次（旧挑战可能已被服务端消费，不能复用）；400/401 等确定性结果不重试 */
   const login = useCallback(async (id, password) => {
-    const c = await apiPost("/api/challenge", { uid: id });
-    if (c.status === 400) return { ok: false, code: "bad-id" }; // uid 格式非法（服务端白名单校验）
-    if (c.status !== 200 || !c.json || !c.json.challenge) return { ok: false, code: "network" };
-    const authKey = await deriveAuthKey(password, c.json.salt, c.json.iter || ITER_DEFAULT);
-    const proof = await hmacHex(authKey, c.json.challenge);
-    const r = await apiPost("/api/login", { uid: id, challenge: c.json.challenge, proof });
-    if (r.status === 401) return { ok: false, code: "bad-login" }; // ID 不存在与密码错误统一提示，防枚举
-    if (r.status !== 200 || !r.json || !r.json.session) return { ok: false, code: "network" };
-    applyAuth(id, r.json.session);
-    // 重登录仲裁：本账号缓存里有未同步改动、且云端已被推进、且内容确实不同 → 强制仲裁（不丢本地改动）
-    const cached = readCache(id);
-    const d = r.json.data;
-    const cloudSavedAt = r.json.savedAt || "";
-    if (cached?.dirty && d && cloudSavedAt !== cached.savedAt &&
-        JSON.stringify(ensureShape(d)) !== JSON.stringify(cached.data)) {
-      conflictCloudSavedAtRef.current = cloudSavedAt;
-      baseSavedAtRef.current = cached.savedAt;
-      dirtyRef.current = true;
-      setData(cached.data);
-      setSaveState("conflict");
-      setError("云端有其他设备的修改，请在设置中选择以本地或云端为准");
-      setStatus("ready");
-      return { ok: true };
-    }
-    // 云端未被推进（版本 = 缓存版本）：沿用本地未同步缓存，语义同启动 304（修改不丢，交给防抖续传）
-    if (cached?.dirty && cached.data && d && cloudSavedAt === cached.savedAt) {
-      dataRef.current = cached.data;
-      setData(cached.data);
-      baseSavedAtRef.current = cached.savedAt;
-      dirtyRef.current = true;
-      setSavedAt(cached.savedAt);
+    const attemptOnce = async () => {
+      const c = await apiPost("/api/challenge", { uid: id });
+      if (c.status === 400) return { ok: false, code: "bad-id" }; // uid 格式非法（服务端白名单校验）
+      if (c.status !== 200 || !c.json || !c.json.challenge) return { ok: false, code: "network" };
+      const authKey = await deriveAuthKey(password, c.json.salt, c.json.iter || ITER_DEFAULT);
+      const proof = await hmacHex(authKey, c.json.challenge);
+      const r = await apiPost("/api/login", { uid: id, challenge: c.json.challenge, proof });
+      if (r.status === 401) return { ok: false, code: "bad-login" }; // ID 不存在与密码错误统一提示，防枚举
+      if (r.status !== 200 || !r.json || !r.json.session) return { ok: false, code: "network" };
+      applyAuth(id, r.json.session);
+      // 重登录仲裁：本账号缓存里有未同步改动、且云端已被推进、且内容确实不同 → 强制仲裁（不丢本地改动）
+      const cached = readCache(id);
+      const d = r.json.data;
+      const cloudSavedAt = r.json.savedAt || "";
+      if (cached?.dirty && d && cloudSavedAt !== cached.savedAt &&
+          JSON.stringify(ensureShape(d)) !== JSON.stringify(cached.data)) {
+        conflictCloudSavedAtRef.current = cloudSavedAt;
+        baseSavedAtRef.current = cached.savedAt;
+        dirtyRef.current = true;
+        setData(cached.data);
+        setSaveState("conflict");
+        setError("云端有其他设备的修改，请在设置中选择以本地或云端为准");
+        setStatus("ready");
+        return { ok: true };
+      }
+      // 云端未被推进（版本 = 缓存版本）：沿用本地未同步缓存，语义同启动 304（修改不丢，交给防抖续传）
+      if (cached?.dirty && cached.data && d && cloudSavedAt === cached.savedAt) {
+        dataRef.current = cached.data;
+        setData(cached.data);
+        baseSavedAtRef.current = cached.savedAt;
+        dirtyRef.current = true;
+        setSavedAt(cached.savedAt);
+        setError("");
+        setStatus("ready");
+        setSaveState("saved");
+        return { ok: true };
+      }
+      if (d) {
+        const shaped = ensureShape(d);
+        setData(shaped);
+        writeCache(id, shaped, r.json.savedAt || "", false);
+        baseSavedAtRef.current = r.json.savedAt || "";
+        setSavedAt(baseSavedAtRef.current);
+        dirtyRef.current = false;
+      } else {
+        // 云端无数据：优先沿用本地 dirty 缓存（离线期间的修改不丢），否则补默认数据
+        const cached = readCache(id);
+        const fallback = cached?.dirty && cached.data ? cached.data : defaultData();
+        dirtyRef.current = true;
+        setData(fallback);
+        writeCache(id, fallback, "", true);
+        baseSavedAtRef.current = "";
+        enqueueSave(fallback);
+      }
       setError("");
       setStatus("ready");
       setSaveState("saved");
       return { ok: true };
-    }
-    if (d) {
-      const shaped = ensureShape(d);
-      setData(shaped);
-      writeCache(id, shaped, r.json.savedAt || "", false);
-      baseSavedAtRef.current = r.json.savedAt || "";
-      setSavedAt(baseSavedAtRef.current);
-      dirtyRef.current = false;
-    } else {
-      // 云端无数据：优先沿用本地 dirty 缓存（离线期间的修改不丢），否则补默认数据
-      const cached = readCache(id);
-      const fallback = cached?.dirty && cached.data ? cached.data : defaultData();
-      dirtyRef.current = true;
-      setData(fallback);
-      writeCache(id, fallback, "", true);
-      baseSavedAtRef.current = "";
-      enqueueSave(fallback);
-    }
-    setError("");
-    setStatus("ready");
-    setSaveState("saved");
-    return { ok: true };
+    };
+    const first = await attemptOnce();
+    if (first.ok || first.code === "bad-id" || first.code === "bad-login") return first;
+    const second = await attemptOnce(); // 网络级失败：换新挑战整体重试一次
+    return second.ok || second.code !== "network" ? second : { ok: false, code: "network" };
   }, [applyAuth]);
 
   /* 注册：派生 authKey 提交，随后立即落一份默认数据 */

@@ -46,7 +46,7 @@ node scripts/release.mjs [版本号]  # 一键发布：测试→构建→部署�
 ## 部署
 
 - **网页版 + 同步服务**：一条 `./deploy-web.sh` 完成——构建 dist-web → 归位入口 HTML/图标 → scp 到构建机 `root@192.168.1.44:/root/proton-collect-worker` → 服务器上 `wrangler deploy`（凭据在服务器 `/root/.secrets.env`，本仓库不含密钥）。`worker/src/worker.js` 以本仓库为准，`wrangler.toml` 沿用服务器上的。
-- **服务器 wrangler.toml 关键配置**：Worker 名 `proton-collect-sync`、R2 桶名 `proton-collect-sync`、`[assets] directory="./public" binding="ASSETS" run_worker_first=true`（**binding 必须显式写**，缺省不注入 `env.ASSETS`，静态分支会 500；run_worker_first 让 no-store/immutable 头生效）、路由 `sync.pathmemos.com` custom_domain、`SYNC_TOKEN` 为云端 secret。服务器 wrangler 经 `npm i -g wrangler` 安装；deploy-web.sh 会先把 `/root/AgentTool/bin` 置于 PATH 前端再执行 `wrangler deploy`。
+- **服务器 wrangler.toml 关键配置**：Worker 名 `proton-collect-sync`、R2 桶名 `proton-collect-sync`、`[assets] directory="./public" binding="ASSETS" run_worker_first=true`（**binding 必须显式写**，缺省不注入 `env.ASSETS`，静态分支会 500；run_worker_first 让 no-store/immutable 头生效）、路由 `sync.pathmemos.com` custom_domain、`[observability] enabled=true`（2026-10-18 起：Workers Logs 保留 3 天，dash → Worker → Logs 可查历史请求日志；API 查询需 token 另带 observability 权限，现有部署 token 没有）、`SYNC_TOKEN` 为云端 secret。服务器 wrangler 经 `npm i -g wrangler` 安装；deploy-web.sh 会先把 `/root/AgentTool/bin` 置于 PATH 前端再执行 `wrangler deploy`。注意：`wrangler tail` 在构建机上连不通（其出网到 Cloudflare 的 WebSocket 被阻断），要看日志用 dash 的 Live/History Logs。
 - **扩展分发**：仅通过 Chrome/Edge 商店（无自更新渠道）。
 
 ## 发版与商店提交
@@ -134,6 +134,8 @@ assets/fonts/        江西拙楷字体（pnpm split 子集化）
 ## 改动后验证（由用户执行）
 
 **分工约定：AI 开发完成 = 代码完成 + 双端构建通过（`pnpm build` / `pnpm build:web`）+ 相关文档已回写，到此为止。AI 不做浏览器验证/回归，直接向用户汇报改动点与建议验证步骤，验证由用户执行。**
+
+- 线上排障：网页版的页面内网络日志**永远开启**（fetch/PBKDF2 起止与耗时、JS 异常写入 localStorage `pt.netlog` 环形缓冲，最近 60 条，不含用户数据）——失败后带 `?debug=1` 打开（如 `https://sync.pathmemos.com/?debug=1`）会显示面板并**回放此前记录**，一键复制，用于无 Mac 时排查 iOS Safari/Edge 等 WKWebView 设备；应用侧可通过 `window.__ptDebugLog()` 上报关键事件
 
 - 汇报时建议附：改动了什么、用户应重点验证哪些交互（可参考下方手工回归要点）
 - Worker 自测与发布门禁由 `node scripts/release.mjs` 自动执行（test-worker / 线上校验 / 冒烟），属发布流程而非开发验证

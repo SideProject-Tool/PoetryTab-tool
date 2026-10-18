@@ -9,6 +9,134 @@
   </head>
   <body>
     <div id="root"></div>
+    <script>
+      /* 页面内网络日志（永远开启，写入 localStorage「pt.netlog」环形缓冲，最近 60 条）：
+         fetch 起止与状态码、PBKDF2 派生耗时、JS 异常、未处理 Promise 拒绝。
+         只记录 URL/状态/耗时，不含任何用户数据。
+         带 ?debug 打开时在页面底部显示面板（回放缓冲 + 实时追加），一键复制发回给开发者；
+         iOS 无 Mac 看不了 console，失败后开 ?debug 就能取证（无需提前带着 debug 复现） */
+      (function () {
+        try {
+          var KEY = "pt.netlog";
+          function now() {
+            var t = new Date();
+            return t.toTimeString().slice(0, 8) + "." + String(t.getMilliseconds()).padStart(3, "0");
+          }
+          function ring(line) {
+            try {
+              var arr = JSON.parse(localStorage.getItem(KEY) || "[]");
+              arr.push(now() + " " + line);
+              while (arr.length > 60) arr.shift();
+              localStorage.setItem(KEY, JSON.stringify(arr));
+            } catch {}
+          }
+          var live = []; // 面板实时日志（仅 ?debug 时有内容）
+          var pre, wrap;
+          function render() {
+            if (pre) pre.textContent = live.join("\n");
+            if (wrap) wrap.scrollTop = wrap.scrollHeight;
+          }
+          function log(line) {
+            ring(line);
+            live.push(now() + " " + line);
+            if (live.length > 300) live.splice(0, live.length - 300);
+            render();
+          }
+          window.__ptDebugLog = log; // 供应用代码上报关键事件（如登录抛错）
+          window.addEventListener("error", function (e) {
+            log("!! JS ERROR " + e.message + " @" + String(e.filename || "").split("/").pop() + ":" + e.lineno + ":" + e.colno);
+          });
+          window.addEventListener("unhandledrejection", function (e) {
+            var r = e.reason;
+            log("!! UNHANDLED REJECTION " + ((r && (r.stack || r.message)) || String(r)));
+          });
+          var _fetch = window.fetch;
+          window.fetch = function (input, init) {
+            var url = typeof input === "string" ? input : (input && input.url) || "";
+            var method = (init && init.method) || (input && input.method) || "GET";
+            var t0 = performance.now();
+            log("-> FETCH " + method + " " + url);
+            return _fetch.apply(this, arguments).then(
+              function (res) {
+                log("<- " + res.status + " " + url + " " + Math.round(performance.now() - t0) + "ms");
+                return res;
+              },
+              function (err) {
+                log("XX FETCH FAIL " + url + " " + Math.round(performance.now() - t0) + "ms " + (err && err.name) + ": " + (err && err.message));
+                throw err;
+              }
+            );
+          };
+          if (window.crypto && crypto.subtle) {
+            var _derive = crypto.subtle.deriveBits.bind(crypto.subtle);
+            crypto.subtle.deriveBits = function (algo, key, length) {
+              var name = algo && algo.name, iter = algo && algo.iterations;
+              var t0 = performance.now();
+              log("-> CRYPTO " + name + (iter ? " iter=" + iter : ""));
+              return _derive(algo, key, length).then(
+                function (bits) {
+                  log("<- CRYPTO OK " + name + " " + Math.round(performance.now() - t0) + "ms");
+                  return bits;
+                },
+                function (err) {
+                  log("XX CRYPTO FAIL " + name + " " + (err && err.name) + ": " + (err && err.message));
+                  throw err;
+                }
+              );
+            };
+          } else {
+            log("!! crypto.subtle 缺失（页面非 HTTPS 安全上下文？）");
+          }
+          try {
+            localStorage.setItem("pt.dbg", "1");
+            localStorage.removeItem("pt.dbg");
+            log("localStorage OK");
+          } catch (e) {
+            log("!! localStorage FAIL: " + (e && e.message));
+          }
+          log("UA " + navigator.userAgent);
+          log("online=" + navigator.onLine + " lang=" + navigator.language + " dark=" + (window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches));
+          if (location.search.indexOf("debug") === -1) return;
+          // —— 以下仅 ?debug：面板 + 回放 pt.netlog（取证不带 debug 时的失败过程）——
+          try {
+            JSON.parse(localStorage.getItem(KEY) || "[]").forEach(function (l) { live.push(l); });
+          } catch {}
+          function fallbackCopy(txt, btn) {
+            var ta = document.createElement("textarea");
+            ta.value = txt; document.body.appendChild(ta); ta.select();
+            try { document.execCommand("copy"); btn.textContent = "已复制 ✓"; } catch (e) { btn.textContent = "复制失败,请截图"; }
+            document.body.removeChild(ta);
+          }
+          var bar = document.createElement("div");
+          bar.style.cssText = "position:sticky;top:0;background:#111;padding-bottom:6px;";
+          var copy = document.createElement("button"); copy.textContent = "复制全部日志";
+          var clr = document.createElement("button"); clr.textContent = "清空";
+          var tgl = document.createElement("button"); tgl.textContent = "收起";
+          [copy, clr, tgl].forEach(function (b) { b.style.cssText = "margin-right:8px;padding:4px 10px;font-size:12px;"; });
+          copy.onclick = function () {
+            var txt = live.join("\n");
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(txt).then(function () { copy.textContent = "已复制 ✓"; }, function () { fallbackCopy(txt, copy); });
+            } else fallbackCopy(txt, copy);
+          };
+          clr.onclick = function () {
+            live.length = 0;
+            try { localStorage.removeItem(KEY); } catch {}
+            render();
+          };
+          tgl.onclick = function () { wrap.style.display = wrap.style.display === "none" ? "" : "none"; };
+          bar.appendChild(copy); bar.appendChild(clr); bar.appendChild(tgl);
+          pre = document.createElement("pre");
+          pre.style.cssText = "margin:0;white-space:pre-wrap;";
+          wrap = document.createElement("div");
+          wrap.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:2147483647;background:#111;color:#9f9;font:11px/1.45 Menlo,Consolas,monospace;padding:8px 8px calc(8px + env(safe-area-inset-bottom));max-height:45vh;overflow:auto;word-break:break-all;border-top:2px solid #4a4;";
+          wrap.appendChild(bar); wrap.appendChild(pre);
+          document.body.appendChild(wrap);
+          render();
+          log("调试控制台就绪：上方已回放此前记录（含不带 debug 的失败过程）");
+        } catch (e) { try { console.error("netlog init fail", e); } catch (_) {} }
+      })();
+    </script>
     <script type="module" src="./main.jsx"></script>
   </body>
 </html>
