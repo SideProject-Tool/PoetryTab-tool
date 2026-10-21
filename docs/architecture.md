@@ -43,7 +43,7 @@ src/pages/newtab/
     board/
       layoutEngine.js     布局纯函数：v2 列式归一、v1→v2 迁移、槽位↔显示列换算
       widgets.jsx         卡片部件（memo 化）：分组卡 / iframe 卡（⋯ 菜单、懒挂载）/ 待办清单卡（勾选沉底、行内编辑、卡内把手拖拽）/ 浏览历史卡（仅扩展版，本机 chrome.history 实时查询）
-      ManageSheet.jsx     卡片管理工作台：左树右列表（收录 / 批量 / 搜索 / 拖拽排序 / 批量移动 / 自动取名）
+      ManageSheet.jsx     卡片管理工作台：左树右列表（收录 / 批量 / 搜索 / 上下移按钮排序 / 批量移动 / 自动取名）
       FolderBrowser.jsx   子分组浏览浮层（面包屑 + 磁贴）
       Popover.jsx         锚点定位浮层（⋯ 菜单等，portal 渲染、防裁剪防遮挡；实测内容尺寸定位与翻转，不用估算高度）
       GateScreen.jsx      登录门

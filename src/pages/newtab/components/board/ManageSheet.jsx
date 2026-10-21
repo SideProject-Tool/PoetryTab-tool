@@ -1,12 +1,12 @@
 /**
  * 卡片管理工作台（⋯ 打开）：
  * - 桌面端宽屏分栏：左侧分组树（子分组增删改 + 拖拽排序）、右侧工具栏 + 列表；手机自动全屏、树变横向 chips
- * - 列表交互：点行展开行内编辑；低频操作（打开/删除）收进行尾 ⋯ 菜单；按住行首把手拖拽排序
- * - 树交互：点行切换当前分组；把手拖拽调整子分组顺序（即卡片标签页顺序）；⋯ 菜单编辑/删除
+ * - 列表交互：点行展开行内编辑；低频操作（打开/删除）收进行尾 ⋯ 菜单；鼠标移入行首出现上移/下移按钮排序
+ * - 树交互：点行切换当前分组；移入子分组行用上移/下移按钮调整顺序（即卡片标签页顺序）；⋯ 菜单编辑/删除
  * - 菜单状态树/列表相互独立（根层级下同一子分组同时出现在树与列表，共用状态会串扰）
  * - 收录：右上「＋收录」在列表顶部插入编辑行（与编辑同一表单）；标题留空自动取网页标题
  * - 批量：工具栏「批量」展开多行录入层（一行一条），不遮挡列表
- * - 搜索：按标题/网址过滤当前列表（过滤时暂停拖拽）
+ * - 搜索：按标题/网址过滤当前列表（过滤时暂停排序）
  * - 删除：书签即删（底部撤销 toast 兜底）；含内容的子分组需在菜单内二次确认
  *
  * target: {type:"folder", id}
@@ -18,7 +18,8 @@ import {
   IoCheckmarkOutline as CheckIcon,
   IoCreateOutline as EditIcon,
   IoEllipsisHorizontalOutline as MoreIcon,
-  IoReorderTwoOutline as ReorderIcon,
+  IoChevronUpOutline as UpIcon,
+  IoChevronDownOutline as DownIcon,
   IoAddOutline as AddIcon,
   IoSearchOutline as SearchIcon,
   IoOpenOutline as OpenIcon,
@@ -31,7 +32,6 @@ import FolderBrowser from "./FolderBrowser";
 import Popover from "./Popover";
 
 const H_INTRO = "点「＋ 添加网站」添加；标题留空自动取网页名";
-const DRAG_THRESHOLD = 6;
 
 /** 批量文本解析：一行一条，支持「标题 网址」「纯网址」「[标题](网址)」；无效行跳过 */
 function parseBatch(text) {
@@ -176,20 +176,6 @@ export default function ManageSheet({ col, target, onClose }) {
   const items = currentNode?.children || [];
 
   const [q, setQ] = useState("");
-  /* 列表拖拽预览 */
-  const [order, setOrder] = useState(null);
-  const [dragId, setDragId] = useState(null);
-  const dragRef = useRef(null);
-  const listRef = useRef(null);
-  const orderRef = useRef(null); // up 时读最新预览（不依赖闭包 flush 时序）
-  useEffect(() => { orderRef.current = order; }, [order]);
-  /* 树（子分组）拖拽预览 */
-  const [treeOrder, setTreeOrder] = useState(null);
-  const [treeDragId, setTreeDragId] = useState(null);
-  const treeDragRef = useRef(null);
-  const treeRef = useRef(null);
-  const treeOrderRef = useRef(null);
-  useEffect(() => { treeOrderRef.current = treeOrder; }, [treeOrder]);
 
   /* 菜单：列表与树/chips 相互独立（根层级下同一子分组同时出现在两侧，共用会串扰） */
   const [menu, setMenu] = useState(null); // 列表行 {id, anchor}
@@ -215,6 +201,7 @@ export default function ManageSheet({ col, target, onClose }) {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
   const subfolders = (rootNode?.children || []).filter((c) => c.children);
+
   /* 批量移动的目标清单：账号内所有分组与子分组（排除当前所在分组），支持跨顶层分组移动 */
   const moveTargets = useMemo(() => {
     const list = [];
@@ -226,18 +213,9 @@ export default function ManageSheet({ col, target, onClose }) {
     }
     return list.filter((t) => t.id !== currentId);
   }, [col.data, currentId]);
-  /* 切换视图/数据变化时清空选择与预览 */
+  /* 切换视图时清空选择 */
   useEffect(() => { setSelected([]); }, [currentId, items]);
-  const subById = useMemo(() => new Map(subfolders.map((s) => [s.id, s])), [subfolders]);
   const atRoot = currentId === target.id;
-
-  /* 数据变化时重置拖拽预览（拖拽中不重置） */
-  useEffect(() => {
-    if (!dragId) setOrder(null);
-  }, [items, dragId]);
-  useEffect(() => {
-    if (!treeDragId) setTreeOrder(null);
-  }, [subfolders, treeDragId]);
 
   /* Esc：先退编辑/菜单/批量，再关面板 */
   useEffect(() => {
@@ -254,28 +232,45 @@ export default function ManageSheet({ col, target, onClose }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [editingId, menu, treeMenu, treeRenamingId, headerEditing, batchOpen, onClose]);
 
-  const byId = useMemo(() => new Map(items.map((it) => [it.id, it])), [items]);
-
-  /* 展示列表：本地拖拽顺序（若有）→ 过滤 */
+  /* 展示列表：过滤 */
   const displayItems = useMemo(() => {
-    const ids = order || items.map((it) => it.id);
-    let list = ids.map((id) => byId.get(id)).filter(Boolean);
     const kw = q.trim().toLowerCase();
-    if (kw) {
-      list = list.filter(
-        (it) =>
-          (it.title || "").toLowerCase().includes(kw) ||
-          (it.url || "").toLowerCase().includes(kw)
-      );
-    }
-    return list;
-  }, [order, items, byId, q]);
+    if (!kw) return items;
+    return items.filter(
+      (it) =>
+        (it.title || "").toLowerCase().includes(kw) ||
+        (it.url || "").toLowerCase().includes(kw)
+    );
+  }, [items, q]);
 
-  /* 展示子分组：树/chips 拖拽预览顺序（若有） */
-  const displaySubs = useMemo(() => {
-    const ids = treeOrder || subfolders.map((s) => s.id);
-    return ids.map((id) => subById.get(id)).filter(Boolean);
-  }, [treeOrder, subfolders, subById]);
+  /* 展示子分组 */
+  const displaySubs = subfolders;
+  /* 行在完整列表中的位置（上移/下移按钮的边界判定用） */
+  const idxById = useMemo(() => new Map(items.map((it, i) => [it.id, i])), [items]);
+
+  /* ---------- 排序：行悬停显示上移/下移按钮（搜索过滤时暂停） ---------- */
+
+  const searchLock = q.trim().length > 0;
+
+  /* 列表行：在完整兄弟列表（书签+子分组混排）中与相邻项换位 */
+  const moveItem = (id, dir) => {
+    const from = idxById.get(id);
+    const to = from + dir;
+    if (from == null || to < 0 || to >= items.length) return;
+    col.reorderNode(id, to);
+  };
+
+  /* 树行（子分组）：只在兄弟子分组间换位；换位结果锚定回完整兄弟列表
+     （锚 = 换位后紧随其后的子分组，插到它前面，与卡片标签页顺序一致） */
+  const moveSub = (id, dir) => {
+    const subs = subfolders.map((s) => s.id);
+    const i = subs.indexOf(id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= subs.length) return;
+    const shortened = (rootNode?.children || []).filter((c) => c.id !== id);
+    const to = shortened.findIndex((c) => c.id === subs[j]);
+    if (to >= 0) col.reorderNode(id, to);
+  };
 
   /* ---------- 增删改 ---------- */
 
@@ -341,94 +336,6 @@ export default function ManageSheet({ col, target, onClose }) {
     });
   };
 
-  /* ---------- 列表拖拽排序（行首把手；搜索过滤时停用） ---------- */
-
-  const commitPreview = (id, targetIdx) => {
-    const base = (order || items.map((it) => it.id)).filter((x) => x !== id);
-    const next = [...base];
-    next.splice(Math.max(0, Math.min(base.length, targetIdx)), 0, id);
-    setOrder(next);
-  };
-
-  const onListHandleDown = (e, id) => {
-    if (q.trim()) return;
-    e.preventDefault();
-    e.stopPropagation();
-    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 合成指针无 capture，不影响本元素上的事件流 */ }
-    dragRef.current = { id, startY: e.clientY, moved: false };
-  };
-  const onListHandleMove = (e) => {
-    const d = dragRef.current;
-    if (!d) return;
-    if (!d.moved && Math.abs(e.clientY - d.startY) < DRAG_THRESHOLD) return;
-    if (!d.moved) { d.moved = true; setDragId(d.id); }
-    const rows = [...listRef.current.querySelectorAll(".ms-row:not(.dragging-src)")];
-    let idx = rows.length;
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i].getBoundingClientRect();
-      if (e.clientY < r.top + r.height / 2) { idx = i; break; }
-    }
-    commitPreview(d.id, idx);
-  };
-  const onListHandleUp = () => {
-    const d = dragRef.current;
-    if (!d) return;
-    dragRef.current = null;
-    if (d.moved) {
-      const finalOrder = orderRef.current || items.map((it) => it.id);
-      const to = finalOrder.indexOf(d.id);
-      if (to >= 0) col.reorderNode(d.id, to);
-    }
-    setDragId(null);
-    setOrder(null);
-  };
-
-  /* ---------- 树拖拽排序（子分组把手；把手 click 阻断冒泡防误触切换） ---------- */
-
-  const commitTreePreview = (id, targetIdx) => {
-    const base = (treeOrder || subfolders.map((s) => s.id)).filter((x) => x !== id);
-    const next = [...base];
-    next.splice(Math.max(0, Math.min(base.length, targetIdx)), 0, id);
-    setTreeOrder(next);
-  };
-
-  const onTreeHandleDown = (e, id) => {
-    e.preventDefault();
-    e.stopPropagation();
-    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 同上 */ }
-    treeDragRef.current = { id, startY: e.clientY, moved: false };
-  };
-  const onTreeHandleMove = (e) => {
-    const d = treeDragRef.current;
-    if (!d) return;
-    if (!d.moved && Math.abs(e.clientY - d.startY) < DRAG_THRESHOLD) return;
-    if (!d.moved) { d.moved = true; setTreeDragId(d.id); }
-    const rows = [...treeRef.current.querySelectorAll(".ms-tree-row.sub:not(.dragging-src)")];
-    let idx = rows.length;
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i].getBoundingClientRect();
-      if (e.clientY < r.top + r.height / 2) { idx = i; break; }
-    }
-    commitTreePreview(d.id, idx);
-  };
-  const onTreeHandleUp = () => {
-    const d = treeDragRef.current;
-    if (!d) return;
-    treeDragRef.current = null;
-    if (d.moved) {
-      // reorderNode 的目标索引是「完整兄弟列表」（含书签）中的位置：
-      // 以预览顺序中拖拽项之后紧跟的子分组为锚，插到它前面（无则排到最后）
-      const previewSubs = treeOrderRef.current || subfolders.map((s) => s.id);
-      const nextSub = previewSubs[previewSubs.indexOf(d.id) + 1] || null;
-      const full = rootNode?.children || [];
-      const shortened = full.filter((c) => c.id !== d.id);
-      const to = nextSub ? shortened.findIndex((c) => c.id === nextSub) : shortened.length;
-      if (to >= 0) col.reorderNode(d.id, to);
-    }
-    setTreeDragId(null);
-    setTreeOrder(null);
-  };
-
   /* ---------- 渲染 ---------- */
 
   const renderRow = (row) => {
@@ -446,11 +353,12 @@ export default function ManageSheet({ col, target, onClose }) {
       );
     }
     const menuOpen = menu?.id === row.id;
+    const rowIdx = idxById.get(row.id);
     return (
       <div
         key={row.id}
         data-id={row.id}
-        className={`ms-row${dragId === row.id ? " dragging-src" : ""}${selected.includes(row.id) ? " selected" : ""}`}
+        className={`ms-row${selected.includes(row.id) ? " selected" : ""}`}
         onClick={() => {
           if (selected.length > 0) { toggleSelect(row.id); return; } // 选中模式：点行切换选中，避免误触编辑
           if (isFolder) {
@@ -469,16 +377,23 @@ export default function ManageSheet({ col, target, onClose }) {
           onClick={(e) => e.stopPropagation()}
           onChange={() => toggleSelect(row.id)}
         />
-        <span
-          className={`ms-row-handle${q.trim() ? " disabled" : ""}`}
-          title="拖动排序"
-          onPointerDown={(e) => onListHandleDown(e, row.id)}
-          onPointerMove={onListHandleMove}
-          onPointerUp={onListHandleUp}
-          onPointerCancel={onListHandleUp}
-          onClick={(e) => e.stopPropagation()} // 拖拽结束合成的 click 不应触发行的点击（编辑/进入）
-        >
-          <ReorderIcon />
+        <span className={`ms-row-move${searchLock ? " disabled" : ""}`}>
+          <button
+            type="button"
+            title="上移"
+            disabled={searchLock || rowIdx <= 0}
+            onClick={(e) => { e.stopPropagation(); moveItem(row.id, -1); }}
+          >
+            <UpIcon className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            title="下移"
+            disabled={searchLock || rowIdx >= items.length - 1}
+            onClick={(e) => { e.stopPropagation(); moveItem(row.id, 1); }}
+          >
+            <DownIcon className="w-3.5 h-3.5" />
+          </button>
         </span>
         <div className="ms-row-main">
           <span className="ms-row-title">
@@ -550,22 +465,30 @@ export default function ManageSheet({ col, target, onClose }) {
         </div>
       );
     }
+    const subIdx = subfolders.indexOf(s);
     return (
       <div
         key={s.id}
-        className={`ms-tree-row sub${currentId === s.id ? " active" : ""}${treeDragId === s.id ? " dragging-src" : ""}`}
+        className={`ms-tree-row sub${currentId === s.id ? " active" : ""}`}
         onClick={() => { setQ(""); setCurrentId(s.id); }}
       >
-        <span
-          className="ms-row-handle"
-          title="拖动排序"
-          onPointerDown={(e) => onTreeHandleDown(e, s.id)}
-          onPointerMove={onTreeHandleMove}
-          onPointerUp={onTreeHandleUp}
-          onPointerCancel={onTreeHandleUp}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <ReorderIcon />
+        <span className="ms-row-move">
+          <button
+            type="button"
+            title="上移"
+            disabled={subIdx <= 0}
+            onClick={(e) => { e.stopPropagation(); moveSub(s.id, -1); }}
+          >
+            <UpIcon className="w-3 h-3" />
+          </button>
+          <button
+            type="button"
+            title="下移"
+            disabled={subIdx >= subfolders.length - 1}
+            onClick={(e) => { e.stopPropagation(); moveSub(s.id, 1); }}
+          >
+            <DownIcon className="w-3 h-3" />
+          </button>
         </span>
         <span className="ms-tree-name">{s.title || "未命名"}</span>
         <span className="ms-tree-count">{s.children.length}</span>
@@ -684,7 +607,7 @@ export default function ManageSheet({ col, target, onClose }) {
 
         <div className="ms-body">
           {/* 左侧分组树（桌面；手机用顶部 chips） */}
-          <div className="ms-side" ref={treeRef}>
+          <div className="ms-side">
               <div
                 className={`ms-tree-row${atRoot ? " active" : ""}`}
                 onClick={() => { setQ(""); setCurrentId(target.id); }}
@@ -822,7 +745,7 @@ export default function ManageSheet({ col, target, onClose }) {
             )}
 
             {/* 列表 */}
-            <div className="ms-list" ref={listRef}>
+            <div className="ms-list">
               {editingId === "new" && (
                 <div className="ms-row editing">
                   <RowEditor initial={{}} onSave={saveNew} onCancel={() => setEditingId(null)} />

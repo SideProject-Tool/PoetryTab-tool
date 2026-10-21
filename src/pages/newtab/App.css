@@ -1868,18 +1868,6 @@
   padding-left: 0.35rem;
 }
 
-.ms-tree-row .ms-row-handle {
-  opacity: 0.25;
-}
-
-.ms-tree-row:hover .ms-row-handle {
-  opacity: 0.7;
-}
-
-.ms-tree-row.dragging-src {
-  opacity: 0.35;
-}
-
 .ms-tree-row.renaming {
   cursor: default;
 }
@@ -2118,32 +2106,48 @@
   background: color-mix(in oklab, var(--color-primary) 5%, transparent);
 }
 
-.ms-row.dragging-src {
-  opacity: 0.35;
-}
-
-.ms-row-handle {
+/* 行首排序按钮组：悬停行显示（触屏常显，见底部媒体查询）；搜索过滤时整组锁定 */
+.ms-row-move {
   flex-shrink: 0;
   display: flex;
-  padding: 0.55rem 0.3rem;
-  color: inherit;
-  opacity: 0.25;
-  cursor: grab;
-  touch-action: none;
-  border-radius: 0.4rem;
+  flex-direction: column;
+  border-radius: 0.45rem;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 0.12s ease;
 }
 
-.ms-row:hover .ms-row-handle {
+.ms-row:hover .ms-row-move,
+.ms-row-move:focus-within {
   opacity: 0.7;
 }
 
-.ms-row-handle:active {
-  cursor: grabbing;
+.ms-row-move button {
+  display: flex;
+  padding: 0.2rem 0.35rem;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  line-height: 1;
 }
 
-.ms-row-handle.disabled {
-  opacity: 0.1;
-  cursor: not-allowed;
+.ms-row-move button:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--color-base-content) 12%, transparent);
+}
+
+.ms-row-move button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.ms-row-move.disabled,
+.ms-row:hover .ms-row-move.disabled {
+  opacity: 0.15;
+}
+
+.ms-row-move.disabled button {
+  pointer-events: none;
 }
 
 .ms-row-main {
@@ -2435,9 +2439,10 @@
     color: inherit;
   }
 
-  /* 触控目标：操作按钮在手机上常显 */
+  /* 触控目标：操作按钮在手机上常显（无悬停态） */
   .ms-row-open,
-  .ms-row-more {
+  .ms-row-more,
+  .ms-row-move {
     opacity: 0.5;
   }
 
