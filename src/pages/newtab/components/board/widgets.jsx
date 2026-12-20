@@ -20,7 +20,6 @@ import {
 import { openUrl, openHistoryPage, IS_EXT, getHistory } from "../../../../platform";
 import Popover from "./Popover";
 import { safeUrl, genId } from "../../services/collection";
-import { CLOUD_SYNC } from "../../services/constants";
 
 const PALETTE = [
   "#c96f5e", "#7b9e56", "#5e89c9", "#b0785e", "#8a6fc9", "#c95e8a", "#5eb0a5", "#c9a35e",
@@ -32,22 +31,14 @@ function paletteColor(str) {
   return PALETTE[Math.abs(h) % PALETTE.length];
 }
 
-/** 磁贴图标源：显式 favicon 优先；否则走自家 Worker 代理（R2 缓存，国内可达），失败由调用方降级字母 */
-function faviconSrc(item) {
-  if (item.favicon) return item.favicon;
-  const url = safeUrl(item.url);
-  if (!url) return "";
-  try {
-    return `${CLOUD_SYNC.url}/api/favicon?domain=${new URL(url).hostname}`;
-  } catch {
-    return "";
-  }
-}
-
 /* ---------- 瓷贴 ---------- */
 
 function TileIcon({ item }) {
-  const [failed, setFailed] = useState(false);
+  const [failedSrc, setFailedSrc] = useState("");
+  const label = item.title || item.url || "?";
+  useEffect(() => {
+    setFailedSrc("");
+  }, [item.favicon]);
   if (item.children) {
     return (
       <span className="bt-icon bt-icon-folder">
@@ -55,14 +46,20 @@ function TileIcon({ item }) {
       </span>
     );
   }
-  const label = item.title || item.url || "?";
   const letter = label.trim().charAt(0).toUpperCase() || "?";
   const tint = paletteColor(label);
-  const iconSrc = !failed ? faviconSrc(item) : "";
-  if (iconSrc) {
+  const iconSrc = item.favicon || "";
+  if (iconSrc && iconSrc !== failedSrc) {
     return (
-      <span className="bt-icon">
-        <img src={iconSrc} alt="" loading="lazy" onError={() => setFailed(true)} />
+      <span className="bt-icon bt-icon-image">
+        <img
+          src={iconSrc}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          onError={() => setFailedSrc(iconSrc)}
+        />
       </span>
     );
   }
@@ -73,7 +70,7 @@ function TileIcon({ item }) {
   );
 }
 
-const BookmarkTile = memo(function BookmarkTile({ item }) {
+const BookmarkTile = memo(function BookmarkTile({ item, openInNewTab }) {
   const url = safeUrl(item.url);
   if (!url) {
     // 云端数据中的失效/不安全 URL：降级为不可点占位，不让异常协议进入 href
@@ -89,10 +86,12 @@ const BookmarkTile = memo(function BookmarkTile({ item }) {
       href={url}
       className="bt"
       title={item.title}
+      data-item-id={item.id}
+      data-item-kind="bookmark"
+      draggable={false}
       onClick={(e) => {
-        if (e.ctrlKey || e.metaKey || e.button === 1) return;
         e.preventDefault();
-        openUrl(url);
+        openUrl(url, { newTab: openInNewTab || e.ctrlKey || e.metaKey || e.button === 1 });
       }}
     >
       <TileIcon item={item} />
@@ -103,21 +102,29 @@ const BookmarkTile = memo(function BookmarkTile({ item }) {
 
 function FolderTile({ folder, onOpen }) {
   return (
-    <button type="button" className="bt" title={folder.title} onClick={() => onOpen(folder.id)}>
+    <button
+      type="button"
+      className="bt"
+      title={folder.title}
+      data-item-id={folder.id}
+      data-item-kind="folder"
+      draggable={false}
+      onClick={() => onOpen(folder.id)}
+    >
       <TileIcon item={folder} />
       <span className="bt-label">{folder.title}</span>
     </button>
   );
 }
 
-const TileGrid = memo(function TileGrid({ items, onOpenFolder }) {
+const TileGrid = memo(function TileGrid({ items, onOpenFolder, openInNewTab }) {
   return (
     <div className="bt-grid">
       {items.map((item) =>
         item.children ? (
           <FolderTile key={item.id} folder={item} onOpen={onOpenFolder} />
         ) : (
-          <BookmarkTile key={item.id} item={item} />
+          <BookmarkTile key={item.id} item={item} openInNewTab={openInNewTab} />
         )
       )}
     </div>
@@ -127,18 +134,98 @@ const TileGrid = memo(function TileGrid({ items, onOpenFolder }) {
 /* ---------- 三种卡片 ---------- */
 
 /** 分组卡片（子分组 → 标签页；有子分组时隐藏「全部」，直属内容不再展示） */
-const GroupWidgetBase = ({ folder, onOpenFolder, onManage, dragHandle }) => {
+const GroupWidgetBase = ({ folder, onOpenFolder, onManage, onReorderNode, openInNewTab, dragHandle }) => {
   const subs = folder.children.filter((c) => c.children);
   const direct = folder.children.filter((c) => !c.children);
   const [active, setActive] = useState("");
+  /* 子分组标签直接拖拽排序（本地预览，松手一次落库） */
+  const [tabOrder, setTabOrder] = useState(null);
+  const [tabDragId, setTabDragId] = useState(null);
+  const tabsRef = useRef(null);
+  const tabDragRef = useRef(null);
+  const tabOrderRef = useRef(null);
+  const suppressTabClickRef = useRef(false);
+  useEffect(() => {
+    if (tabDragRef.current) return;
+    tabOrderRef.current = null;
+    setTabOrder(null);
+    setTabDragId(null);
+  }, [folder]);
   /* 有子分组时仅展示子分组标签（active 落在子分组上）；无子分组时展示直属内容 */
   const activeSub = subs.some((s) => s.id === active) ? active : (subs[0]?.id || "");
   const items = activeSub
     ? ((folder.children.find((c) => c.id === activeSub) || {}).children || [])
     : direct;
+  const shownSubs = tabOrder
+    ? tabOrder.map((id) => subs.find((s) => s.id === id)).filter(Boolean)
+    : subs;
+
+  const cancelTabDrag = () => {
+    tabDragRef.current = null;
+    tabOrderRef.current = null;
+    setTabOrder(null);
+    setTabDragId(null);
+  };
+  const onTabPointerDown = (e, sub) => {
+    if (e.button > 0 || e.pointerType === "touch") return;
+    e.stopPropagation();
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 合成指针无 capture */ }
+    tabDragRef.current = {
+      id: sub.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+      initialOrder: subs.map((s) => s.id),
+    };
+  };
+  const onTabPointerMove = (e) => {
+    const d = tabDragRef.current;
+    if (!d) return;
+    if (!d.moved) {
+      if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 6) return;
+      d.moved = true;
+      setTabDragId(d.id);
+    }
+    const container = tabsRef.current;
+    if (!container) return;
+    const order = tabOrderRef.current || d.initialOrder;
+    const others = order.filter((id) => id !== d.id);
+    const otherEls = [...container.querySelectorAll(".board-widget-tab")].filter((el) => el.dataset.subId !== d.id);
+    let insert = others.length;
+    for (let i = 0; i < otherEls.length && i < others.length; i++) {
+      const r = otherEls[i].getBoundingClientRect();
+      if (e.clientX < r.left + r.width / 2) { insert = i; break; }
+    }
+    const next = [...others.slice(0, insert), d.id, ...others.slice(insert)];
+    if (next.join(",") !== order.join(",")) {
+      tabOrderRef.current = next;
+      setTabOrder(next);
+    }
+  };
+  const onTabPointerUp = () => {
+    const d = tabDragRef.current;
+    if (!d) return;
+    tabDragRef.current = null;
+    if (d.moved) {
+      suppressTabClickRef.current = true;
+      setTimeout(() => { suppressTabClickRef.current = false; }, 0);
+      const finalOrder = tabOrderRef.current || d.initialOrder;
+      if (finalOrder.join(",") !== d.initialOrder.join(",") && onReorderNode) {
+        const others = d.initialOrder.filter((id) => id !== d.id);
+        const pos = finalOrder.indexOf(d.id);
+        const targetSubId = others[pos]; // 最终落在该子分组之前；undefined = 排到子分组末尾
+        const without = folder.children.filter((c) => c.id !== d.id);
+        const fullIndex = targetSubId ? without.findIndex((c) => c.id === targetSubId) : without.length;
+        if (fullIndex >= 0) onReorderNode(folder.id, d.id, fullIndex);
+      }
+    }
+    tabOrderRef.current = null;
+    setTabOrder(null);
+    setTabDragId(null);
+  };
 
   return (
-    <div className="board-widget">
+    <div className="board-widget board-widget-group">
       <div className="board-widget-header" title="按住拖动排序" ref={dragHandle?.ref} {...(dragHandle?.props || {})}>
         <h3 className="board-widget-title">{folder.title || "未命名"}</h3>
         <div className="board-widget-actions">
@@ -155,21 +242,33 @@ const GroupWidgetBase = ({ folder, onOpenFolder, onManage, dragHandle }) => {
         </div>
       </div>
       {subs.length > 0 && (
-        <div className="board-widget-tabs">
-          {subs.map((sub) => (
+        <div className="board-widget-tabs" ref={tabsRef}>
+          {shownSubs.map((sub) => (
             <button
               key={sub.id}
               type="button"
-              className={`board-widget-tab ${activeSub === sub.id ? "active" : ""}`}
-              onClick={() => setActive(sub.id)}
+              data-sub-id={sub.id}
+              title="拖动调整子分组顺序"
+              className={`board-widget-tab ${activeSub === sub.id ? "active" : ""}${tabDragId === sub.id ? " dragging" : ""}`}
+              onPointerDown={(e) => onTabPointerDown(e, sub)}
+              onPointerMove={onTabPointerMove}
+              onPointerUp={onTabPointerUp}
+              onPointerCancel={cancelTabDrag}
+              onClick={() => {
+                if (suppressTabClickRef.current) {
+                  suppressTabClickRef.current = false;
+                  return;
+                }
+                setActive(sub.id);
+              }}
             >
               {sub.title || "未命名"}
             </button>
           ))}
         </div>
       )}
-      <div className="board-widget-body">
-        <TileGrid items={items} onOpenFolder={onOpenFolder} />
+      <div className="board-widget-body" data-drop-folder={activeSub || folder.id}>
+        <TileGrid items={items} onOpenFolder={onOpenFolder} openInNewTab={openInNewTab} />
         {items.length === 0 && <div className="bt-empty">这个分组还没有书签</div>}
       </div>
     </div>
@@ -284,7 +383,7 @@ const IframeWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
   };
 
   return (
-    <div className="board-widget board-widget-iframe">
+    <div className={`board-widget board-widget-iframe${menu || renaming ? " chrome-pinned" : ""}`}>
       {iframeOrigin && <link rel="preconnect" href={iframeOrigin} />}
       <div className="board-widget-header" title="按住拖动排序" ref={dragHandle?.ref} {...(dragHandle?.props || {})}>
         {renaming ? (
@@ -521,7 +620,7 @@ const TodoWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
   );
 
   return (
-    <div className="board-widget board-widget-todo">
+    <div className={`board-widget board-widget-todo${menu || renaming ? " chrome-pinned" : ""}`}>
       <div className="board-widget-header" title="按住拖动排序" ref={dragHandle?.ref} {...(dragHandle?.props || {})}>
         {renaming ? (
           <TitleEdit initial={widget.title || ""} onCommit={commitTitle} onCancel={() => setRenaming(false)} />
@@ -603,7 +702,7 @@ function histTime(ts) {
 
 /** 浏览历史卡片（仅扩展版）：最近 20 条 + 搜索全部历史；chrome.history 仅本机读取，不上传。
  *  高度可配置（widget.h，参考 iframe 卡），设定后列表填满剩余空间内滚 */
-const HistoryWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
+const HistoryWidgetBase = ({ widget, onRemove, onUpdate, openInNewTab, dragHandle }) => {
   const [menu, setMenu] = useState(null); // {anchor} ⋯ 菜单
   const [renaming, setRenaming] = useState(false); // 标题行内编辑中
   const [query, setQuery] = useState(""); // 搜索输入（本地态）
@@ -646,7 +745,7 @@ const HistoryWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
   const has = Array.isArray(items);
   const h = Number(widget.h) || 0;
   return (
-    <div className={`board-widget board-widget-history${h ? " sized" : ""}`} style={h ? { height: h } : undefined}>
+    <div className={`board-widget board-widget-history${h ? " sized" : ""}${menu || renaming ? " chrome-pinned" : ""}`} style={h ? { height: h } : undefined}>
       <div className="board-widget-header" title="按住拖动排序" ref={dragHandle?.ref} {...(dragHandle?.props || {})}>
         {renaming ? (
           <TitleEdit initial={widget.title || ""} onCommit={commitTitle} onCancel={() => setRenaming(false)} />
@@ -752,9 +851,8 @@ const HistoryWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
                   href={url}
                   title={row.title || row.url}
                   onClick={(e) => {
-                    if (e.ctrlKey || e.metaKey || e.button === 1) return;
                     e.preventDefault();
-                    openUrl(url);
+                    openUrl(url, { newTab: openInNewTab || e.ctrlKey || e.metaKey || e.button === 1 });
                   }}
                 >
                   <TileIcon item={row} />
@@ -780,8 +878,23 @@ const HistoryWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
 
 /* memo 比较器忽略 dragHandle：dnd 的 attributes/listeners 每渲染都是新对象，
    但监听器按卡片 id 闭包稳定，忽略其引用变化不影响功能，可避免拖拽期全树重渲染 */
-export const GroupWidget = memo(GroupWidgetBase, (a, b) => a.folder === b.folder && a.onOpenFolder === b.onOpenFolder && a.onManage === b.onManage);
+export const GroupWidget = memo(
+  GroupWidgetBase,
+  (a, b) =>
+    a.folder === b.folder &&
+    a.onOpenFolder === b.onOpenFolder &&
+    a.onManage === b.onManage &&
+    a.onReorderNode === b.onReorderNode &&
+    a.openInNewTab === b.openInNewTab
+);
 export const IframeWidget = memo(IframeWidgetBase, (a, b) => a.widget === b.widget && a.onRemove === b.onRemove && a.onUpdate === b.onUpdate);
 export const TodoWidget = memo(TodoWidgetBase, (a, b) => a.widget === b.widget && a.onRemove === b.onRemove && a.onUpdate === b.onUpdate);
-export const HistoryWidget = memo(HistoryWidgetBase, (a, b) => a.widget === b.widget && a.onRemove === b.onRemove && a.onUpdate === b.onUpdate);
+export const HistoryWidget = memo(
+  HistoryWidgetBase,
+  (a, b) =>
+    a.widget === b.widget &&
+    a.onRemove === b.onRemove &&
+    a.onUpdate === b.onUpdate &&
+    a.openInNewTab === b.openInNewTab
+);
 export { TileGrid };

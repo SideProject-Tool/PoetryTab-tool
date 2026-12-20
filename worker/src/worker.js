@@ -2,7 +2,7 @@
 // 存储：R2 桶（绑定名 BUCKET）
 //   pt/accounts/<uid>.json             账号记录 {v, iter, salt, authKey, createdAt}
 //   pt/data/<uid>.json                 最新数据 {savedAt, data}（唯一数据副本，无历史快照）
-//   pt/favicons/<domain>.bin           favicon 代理缓存（元数据存 contentType）
+//   pt/favicons/v7/<domain>.bin        favicon 代理缓存（元数据存 contentType；v7 放宽页面图标解析超时，修复慢站点 data URI 图标）
 //   pt/titles/<hash>.json              网页标题代理缓存（30 天）
 //   历史快照功能已下线：pt/data/<uid>/snap-*.json 不再写入，且每次成功保存顺手清空遗留键
 // 认证（客户端全程不发送明文密码）：
@@ -20,6 +20,9 @@ const SESSION_TTL = 30 * 24 * 3600; // 30 天（秒）
 const CHALLENGE_TTL = 10 * 60; // 挑战有效期（秒）
 const ITER_DEFAULT = 600000; // PBKDF2 迭代次数（OWASP 推荐）
 const FAVICON_TTL = 30 * 24 * 3600; // favicon 代理缓存有效期（秒）
+const FAVICON_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const FAVICON_ACCEPT_IMAGE = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8";
+const FAVICON_ACCEPT_HTML = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 
 const UID_RE = /^[\w\u4e00-\u9fa5-]{2,32}$/u; // 2-32 位：字母数字下划线连字符汉字
 const DOMAIN_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
@@ -307,7 +310,10 @@ async function handleApi(request, env, url) {
   }
 
   /* favicon 代理：/api/favicon?domain=example.com
-     R2 缓存 30 天；回源 Google s2 → DuckDuckGo 兜底；失败 404（前端降级为字母磁贴）。
+     R2 缓存 30 天；回源并发请求站点 /favicon.ico（短宽限）、Google s2(128)、DuckDuckGo，先到可用图片者胜；
+     都没拿到时再抓首页 <link rel=icon> / apple-touch-icon 声明兜底（含 data:image 内联 SVG/PNG 图标；浏览器 UA，避免被站点当爬虫拦截）。
+     失败 404（前端先直连站点 /favicon.ico 兜底，再降级字母磁贴）。v7 前缀用于丢弃此前的慢/错/模糊缓存，v 查询参数用于让浏览器重新拉取。
+     refresh=1 时绕过 R2 缓存强制重抓（供“重新抓取图标”按钮单图标刷新；响应 no-store）。
      浏览器 HTTP 缓存：命中 30 天（新标签页重复打开零请求）；404 负缓存 1 天
      （拿不到图标的站点不因每次打开重复回源）。
      国内直连外网 favicon 服务不可靠，走自家 Worker 代理解决 */
@@ -315,9 +321,20 @@ async function handleApi(request, env, url) {
     const domain = (url.searchParams.get("domain") || "").trim().toLowerCase();
     if (!DOMAIN_RE.test(domain) || domain.length > 253) return json({ error: "bad domain" }, 400);
     if (rateLimited("favicon", ip)) return json({ error: "too many requests" }, 429);
-    const key = `pt/favicons/${domain}.bin`;
+    const rawPath = url.searchParams.get("p") || "/";
+    let pagePath = "/";
+    if (rawPath.length <= 2048 && rawPath.startsWith("/") && !rawPath.startsWith("//")) {
+      try {
+        const pageUrlObj = new URL(`https://${domain}${rawPath}`);
+        if (pageUrlObj.hostname.toLowerCase() === domain) pagePath = pageUrlObj.pathname + pageUrlObj.search;
+      } catch { /* 非法路径退回根路径 */ }
+    }
+    const pageUrl = `https://${domain}${pagePath}`;
+    const pageHash = pagePath === "/" ? "" : `@${await shortHash(pagePath)}`;
+    const key = `pt/favicons/v7/${domain}${pageHash}.bin`;
+    const refresh = url.searchParams.get("refresh") === "1";
     const cached = await env.BUCKET.get(key);
-    if (cached) {
+    if (cached && !refresh) {
       const fresh = !cached.customMetadata || !cached.customMetadata.fetchedAt ||
         Date.now() - Number(cached.customMetadata.fetchedAt) < FAVICON_TTL * 1000;
       if (fresh) {
@@ -330,26 +347,30 @@ async function handleApi(request, env, url) {
         });
       }
     }
-    const upstreams = [
-      `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(domain)}`,
-      `https://icons.duckduckgo.com/ip3/${domain}.ico`,
-    ];
-    for (const up of upstreams) {
-      try {
-        const res = await fetch(up, { headers: { "User-Agent": "Mozilla/5.0 (favicon-proxy)" }, cf: { cacheTtl: 86400 } });
-        if (!res.ok) continue;
-        const buf = await res.arrayBuffer();
-        if (buf.byteLength < 1 || buf.byteLength > 512 * 1024) continue;
-        const contentType = res.headers.get("Content-Type") || "image/x-icon";
-        await env.BUCKET.put(key, buf, {
-          customMetadata: { contentType, fetchedAt: String(Date.now()) },
-        }).catch(() => { /* 缓存写失败不影响本次返回 */ });
-        return new Response(buf, {
-          headers: { "Content-Type": contentType, "Cache-Control": "public, max-age=2592000", ...CORS_HEADERS },
-        });
-      } catch { /* 换下一个回源 */ }
+    let timer;
+    const found = await Promise.race([
+      findFavicon(domain, pageUrl),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), 10000); }),
+    ]);
+    clearTimeout(timer);
+    if (found) {
+      const { buf, contentType } = found;
+      await env.BUCKET.put(key, buf, {
+        customMetadata: { contentType, fetchedAt: String(Date.now()) },
+      }).catch(() => { /* 缓存写失败不影响本次返回 */ });
+      return new Response(buf, {
+        headers: {
+          "Content-Type": contentType,
+          "Cache-Control": refresh ? "no-store" : "public, max-age=2592000",
+          ...CORS_HEADERS,
+        },
+      });
     }
-    return json({ error: "favicon not found" }, 404, { "Cache-Control": "public, max-age=86400" }); // 404 负缓存 1 天
+    return json(
+      { error: "favicon not found" },
+      404,
+      { "Cache-Control": refresh ? "no-store" : "public, max-age=86400" } // 404 负缓存 1 天（强制刷新不缓存）
+    );
   }
 
   /* 标题代理：/api/title?url=https://example.com
@@ -434,6 +455,300 @@ function decodeEntities(s) {
     .replace(/&gt;/g, ">")
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&");
+}
+
+/* 工具：取 HTML 标签属性（支持双引号/单引号/无引号） */
+function htmlAttr(tag, name) {
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i");
+  const m = re.exec(tag);
+  return m ? (m[1] ?? m[2] ?? m[3] ?? "") : "";
+}
+
+/* 工具：通过文件头识别图片类型（站点常把 favicon 的 MIME 标错，不能只看 Content-Type） */
+function sniffImageType(buf) {
+  const u = new Uint8Array(buf);
+  if (u.length >= 8 && u[0] === 0x89 && u[1] === 0x50 && u[2] === 0x4e && u[3] === 0x47) return "image/png";
+  if (u.length >= 3 && u[0] === 0xff && u[1] === 0xd8 && u[2] === 0xff) return "image/jpeg";
+  if (u.length >= 4 && u[0] === 0x47 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x38) return "image/gif";
+  if (
+    u.length >= 12 &&
+    u[0] === 0x52 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x46 &&
+    u[8] === 0x57 && u[9] === 0x45 && u[10] === 0x42 && u[11] === 0x50
+  ) return "image/webp";
+  if (u.length >= 6 && u[0] === 0 && u[1] === 0 && (u[2] === 1 || u[2] === 2) && u[3] === 0) return "image/x-icon";
+  if (u.length >= 2 && u[0] === 0x42 && u[1] === 0x4d) return "image/bmp";
+  const head = new TextDecoder().decode(u.slice(0, Math.min(u.length, 512))).trimStart().toLowerCase();
+  if (head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"))) return "image/svg+xml";
+  return "";
+}
+
+/* 工具：估算图标清晰度（SVG 最高；位图取最大边像素） */
+function iconMetric(buf, contentType = "") {
+  const u = new Uint8Array(buf);
+  const ct = (contentType || "").toLowerCase();
+  if (ct.includes("svg") || sniffImageType(buf) === "image/svg+xml") return 100000;
+  if (u.length >= 24 && u[0] === 0x89 && u[1] === 0x50 && u[2] === 0x4e && u[3] === 0x47) {
+    const w = ((u[16] << 24) | (u[17] << 16) | (u[18] << 8) | u[19]) >>> 0;
+    const h = ((u[20] << 24) | (u[21] << 16) | (u[22] << 8) | u[23]) >>> 0;
+    return Math.max(w, h);
+  }
+  if (u.length >= 6 && u[0] === 0 && u[1] === 0 && (u[2] === 1 || u[2] === 2)) {
+    const count = u[4] | (u[5] << 8);
+    let best = 0;
+    for (let i = 0; i < count && 6 + i * 16 + 16 <= u.length; i++) {
+      const off = 6 + i * 16;
+      best = Math.max(best, u[off] || 256, u[off + 1] || 256);
+    }
+    return best;
+  }
+  if (u.length >= 10 && u[0] === 0x47 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x38) {
+    return Math.max(u[6] | (u[7] << 8), u[8] | (u[9] << 8));
+  }
+  if (u.length >= 4 && u[0] === 0xff && u[1] === 0xd8) {
+    let i = 2;
+    while (i + 9 < u.length) {
+      if (u[i] !== 0xff) { i += 1; continue; }
+      const marker = u[i + 1];
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) { i += 2; continue; }
+      if (marker === 0xda) break;
+      const len = (u[i + 2] << 8) | u[i + 3];
+      if (len < 2) break;
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return Math.max((u[i + 5] << 8) | u[i + 6], (u[i + 7] << 8) | u[i + 8]);
+      }
+      i += 2 + len;
+    }
+  }
+  return 0;
+}
+
+/* 工具：短哈希（用于把页面路径放进 R2 缓存键，避免同域多应用互相覆盖） */
+async function shortHash(str) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
+  return Array.from(new Uint8Array(digest).slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/* 工具：最多读取 maxBytes 的响应体（超过则取消读取并返回 null，避免大页面拖垮请求） */
+async function readBodyLimited(res, maxBytes) {
+  if (!res.body) return null;
+  const reader = res.body.getReader();
+  const chunks = [];
+  let len = 0;
+  try {
+    while (len <= maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      len += value.byteLength;
+    }
+  } finally {
+    try { await reader.cancel(); } catch { /* 已取消/已读完 */ }
+  }
+  if (len > maxBytes) return null;
+  return concatChunks(chunks, len).buffer;
+}
+
+/* 工具：解析页面 <link rel=icon href="data:image/..."> 内联图标（浏览器能显示但网络抓不到的常见情况） */
+function decodeDataImageUri(uri) {
+  try {
+    if (!uri || uri.length > 2_000_000) return null;
+    const comma = uri.indexOf(",");
+    if (comma < 0) return null;
+    const meta = uri.slice(5, comma);
+    const parts = meta.split(";");
+    const mime = (parts[0] || "").trim().toLowerCase();
+    if (!mime.startsWith("image/")) return null;
+    const isBase64 = parts.slice(1).some((p) => p.trim().toLowerCase() === "base64");
+    const payload = uri.slice(comma + 1);
+    let buf;
+    if (isBase64) {
+      const binary = atob(payload.replace(/\s+/g, ""));
+      const arr = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) arr[i] = binary.charCodeAt(i);
+      buf = arr.buffer;
+    } else {
+      buf = new TextEncoder().encode(decodeURIComponent(payload)).buffer;
+    }
+    if (!buf || buf.byteLength < 1 || buf.byteLength > 512 * 1024) return null;
+    return { buf, contentType: mime };
+  } catch {
+    return null;
+  }
+}
+
+/* 工具：下载并校验一个候选 favicon（文件头/Content-Type 判定图片，响应体上限 512KB） */
+async function fetchIconCandidate(url, timeoutMs = 4000) {
+  if (url.startsWith("data:")) {
+    const inline = decodeDataImageUri(url);
+    if (!inline) return null;
+    return { buf: inline.buf, contentType: sniffImageType(inline.buf) || inline.contentType };
+  }
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": FAVICON_UA,
+        "Accept": FAVICON_ACCEPT_IMAGE,
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+      },
+      redirect: "follow",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+    const contentLength = Number(res.headers.get("Content-Length") || 0);
+    if (contentLength > 512 * 1024) return null;
+    const buf = await readBodyLimited(res, 512 * 1024);
+    if (!buf || buf.byteLength < 1) return null;
+    const ct = (res.headers.get("Content-Type") || "").toLowerCase();
+    const sniffed = sniffImageType(buf);
+    const imageCt = ct.startsWith("image/") || ct.includes("icon");
+    if (!sniffed && !imageCt) return null;
+    if (!sniffed) {
+      const head = new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(buf.byteLength, 256))).trimStart().toLowerCase();
+      if (head.startsWith("<!doctype html") || head.startsWith("<html")) return null;
+    }
+    return { buf, contentType: sniffed || ct || "image/x-icon" };
+  } catch {
+    return null;
+  }
+}
+
+/* 工具：多源并发找图标：站点直取最多等 700ms；之后取 Google/DDG 先到者；都失败再扫描目标页面声明 */
+async function findFavicon(domain, pageUrl) {
+  const directP = fetchIconCandidate(`https://${domain}/favicon.ico`, 2200);
+  const googleP = fetchIconCandidate(`https://www.google.com/s2/favicons?sz=128&domain=${encodeURIComponent(domain)}`, 3500);
+  const ddgP = fetchIconCandidate(`https://icons.duckduckgo.com/ip3/${domain}.ico`, 3500);
+  let timer;
+  const directQuick = await Promise.race([
+    directP,
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), 700); }),
+  ]);
+  clearTimeout(timer);
+  let found = directQuick || await firstValidIcon([googleP, ddgP]);
+  if (!found) found = await directP;
+  if (found) {
+    const metric = iconMetric(found.buf, found.contentType);
+    if (metric >= 64) return found;
+    /* 低分辨率（常见 favicon.ico 仅 16/32px）：尝试升级为页面声明的 SVG / 大尺寸图标；超时则保留原图 */
+    let upgradeTimer;
+    const upgraded = await Promise.race([
+      (async () => {
+        const candidates = await discoverIconCandidates(pageUrl);
+        if (!candidates.length) return found;
+        const results = await Promise.all(candidates.slice(0, 4).map((u) => fetchIconCandidate(u, 1800)));
+        let best = found;
+        let bestMetric = metric;
+        for (const r of results) {
+          if (!r) continue;
+          const m = iconMetric(r.buf, r.contentType);
+          if (m > bestMetric) {
+            best = r;
+            bestMetric = m;
+          }
+        }
+        return best;
+      })(),
+      new Promise((resolve) => { upgradeTimer = setTimeout(() => resolve(found), 3000); }),
+    ]);
+    clearTimeout(upgradeTimer);
+    return upgraded;
+  }
+  {
+    const candidates = await discoverIconCandidates(pageUrl);
+    if (candidates.length) {
+      found = await firstValidIcon(candidates.slice(0, 4).map((u) => fetchIconCandidate(u, 1800)));
+    }
+  }
+  return found;
+}
+
+/* 工具：多个候选请求中最先返回的可用图片（全部失败返回 null） */
+function firstValidIcon(promises) {
+  return new Promise((resolve) => {
+    if (!promises.length) return resolve(null);
+    let pending = promises.length;
+    for (const p of promises) {
+      Promise.resolve(p)
+        .then((r) => {
+          if (r) return resolve(r);
+          pending -= 1;
+          if (pending === 0) resolve(null);
+        })
+        .catch(() => {
+          pending -= 1;
+          if (pending === 0) resolve(null);
+        });
+    }
+  });
+}
+
+/* 工具：抓取目标页面并解析 <link rel="icon"> / apple-touch-icon 候选地址（支持 data:image 内联图标） */
+async function discoverIconCandidates(pageUrl) {
+  const baseUrl = pageUrl;
+  try {
+    const res = await fetch(baseUrl, {
+      headers: {
+        "User-Agent": FAVICON_UA,
+        "Accept": FAVICON_ACCEPT_HTML,
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+      },
+      redirect: "follow",
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return [];
+    const contentType = (res.headers.get("Content-Type") || "").toLowerCase();
+    if (!res.body) return [];
+    if (contentType && !contentType.includes("text/html") && !contentType.includes("xhtml")) return [];
+    const reader = res.body.getReader();
+    const chunks = [];
+    let len = 0;
+    while (len < 131072) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      len += value.byteLength;
+    }
+    try { await reader.cancel(); } catch { /* 已读完 */ }
+    const html = new TextDecoder("utf-8", { fatal: false }).decode(concatChunks(chunks, len));
+    const base = res.url || baseUrl;
+    const out = [];
+    const linkRe = /<link\b[^>]*>/gi;
+    let m;
+    while ((m = linkRe.exec(html))) {
+      const tag = m[0];
+      const rel = htmlAttr(tag, "rel").toLowerCase();
+      if (!rel || !rel.split(/\s+/).some((x) => x === "icon" || x === "apple-touch-icon" || x === "apple-touch-icon-precomposed")) continue;
+      const href = decodeEntities(htmlAttr(tag, "href")).trim();
+      if (!href) continue;
+      const type = htmlAttr(tag, "type").toLowerCase();
+      const sizes = htmlAttr(tag, "sizes");
+      const pushCandidate = (candidateUrl) => {
+        const lowerUrl = candidateUrl.toLowerCase();
+        let hint = 0;
+        if (type.includes("svg") || lowerUrl.startsWith("data:image/svg") || /\.svg(?:[?#]|$)/.test(lowerUrl)) {
+          hint = 100000;
+        } else {
+          for (const sm of sizes.matchAll(/(\d+)x(\d+)/gi)) hint = Math.max(hint, Number(sm[1]), Number(sm[2]));
+          if (!hint && rel.includes("apple-touch-icon")) hint = 180;
+          if (!hint && type.includes("png")) hint = 64;
+          if (!hint && type.includes("icon")) hint = 32;
+        }
+        out.push({ url: candidateUrl, hint });
+      };
+      if (href.toLowerCase().startsWith("data:")) {
+        if (/^data:image\//i.test(href) && href.length <= 2_000_000) pushCandidate(href);
+        continue;
+      }
+      try {
+        const abs = new URL(href, base);
+        if (abs.protocol === "https:" || abs.protocol === "http:") pushCandidate(abs.href);
+      } catch { /* 忽略无法解析的 link */ }
+    }
+    const unique = new Map();
+    for (const item of out) if (!unique.has(item.url)) unique.set(item.url, item);
+    return [...unique.values()].sort((a, b) => b.hint - a.hint).slice(0, 6).map((o) => o.url);
+  } catch {
+    return [];
+  }
 }
 
 /* ===== CORS 预检 ===== */

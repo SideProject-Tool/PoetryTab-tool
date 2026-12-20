@@ -7,7 +7,7 @@ import {
   IoCheckboxOutline as TodoIcon,
   IoTimeOutline as HistoryIcon,
 } from "react-icons/io5";
-import { safeUrl } from "../services/collection";
+import { safeUrl, findNode } from "../services/collection";
 import { IS_EXT } from "../../../platform";
 import { colsForWidth, REF_SLOTS } from "../grid";
 import { GAP, defaultCardH, normalizeLayout, migrateV1Layout, visibleColumns, columnsToLayout } from "./board/layoutEngine";
@@ -36,7 +36,11 @@ export default function BookmarkBoard({ col }) {
   const { data, status, hasUid } = col;
   /* 回调 ref 持有容器元素：登录门/加载态与看板主渲染是不同 DOM 元素，元素替换时重挂观察器 */
   const [boardEl, setBoardEl] = useState(null);
-  const [width, setWidth] = useState(0);
+  /* 只保留自动列数档位与 <640 单列标记：宽度在同一档内变化不触发看板重渲染 */
+  const [layoutState, setLayoutState] = useState(() => {
+    const w = typeof window !== "undefined" ? window.innerWidth : 1280;
+    return { autoCols: colsForWidth(w), narrow: w < 640 };
+  });
   const [manage, setManage] = useState(null); // {type:"folder",id}
   const [browsing, setBrowsing] = useState(null); // folderId
   const [fabOpen, setFabOpen] = useState(false);
@@ -49,17 +53,16 @@ export default function BookmarkBoard({ col }) {
 
   useLayoutEffect(() => {
     if (!boardEl) return;
-    const measure = () => setWidth(boardEl.getBoundingClientRect().width);
+    const measure = (w) => {
+      const next = { autoCols: colsForWidth(w), narrow: w < 640 };
+      setLayoutState((prev) => (prev.autoCols === next.autoCols && prev.narrow === next.narrow ? prev : next));
+    };
     const ro = new ResizeObserver((entries) => {
-      for (const en of entries) setWidth(en.contentRect.width);
+      for (const en of entries) measure(en.contentRect.width);
     });
     ro.observe(boardEl);
-    measure();
-    window.addEventListener("resize", measure);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener("resize", measure);
-    };
+    measure(boardEl.getBoundingClientRect().width);
+    return () => ro.disconnect();
   }, [boardEl]);
 
   const folders = useMemo(() => (data ? data.folders || [] : []), [data]);
@@ -94,8 +97,9 @@ export default function BookmarkBoard({ col }) {
 
   /* 列数：设置优先（2-5），否则按宽度自适应；手机（<640px）一律单列 */
   const colsSetting = Number(data?.settings?.cols);
-  const colCount = width > 0 && width < 640 ? 1 : colsSetting >= 2 && colsSetting <= 5 ? colsSetting : colsForWidth(width || 1280);
+  const colCount = layoutState.narrow ? 1 : colsSetting >= 2 && colsSetting <= 5 ? colsSetting : layoutState.autoCols;
   const dndEnabled = colCount > 1;
+  const openInNewTab = data?.settings?.openMode === "newTab";
 
   /* 云端布局 → 5 槽（旧格式坐标自动迁移） */
   const layoutRaw = data?.layout;
@@ -139,31 +143,114 @@ export default function BookmarkBoard({ col }) {
   const ghostRef = useRef(null); // 跟手浮层（直接改样式，零重渲染）
   const dragRef = useRef(null); // {pending, id, def, startX, startY, grabDX, grabDY, cardW, raf, curX, curY}
 
+  /* 磁贴（分组卡内的书签/子文件夹）跨分组拖拽：浮层直接操作 DOM，仅目标分组变化时重渲染 */
+  const [tileDragActive, setTileDragActive] = useState(false);
+  const [tileDrop, setTileDrop] = useState(null); // {cardId, folderId, index}
+  const tileDragRef = useRef(null);
+  const tileDropRef = useRef(null);
+  const suppressClickRef = useRef(false); // 拖拽松手后抑制紧随其后的 click，避免误打开链接
+
+  const cleanupTileDrag = useCallback(() => {
+    const t = tileDragRef.current;
+    if (!t) return;
+    if (t.sourceEl) t.sourceEl.style.opacity = "";
+    if (t.ghost && t.ghost.parentNode) t.ghost.parentNode.removeChild(t.ghost);
+    if (t.pointerId != null && colsRef.current) {
+      try { colsRef.current.releasePointerCapture(t.pointerId); } catch { /* 已释放或合成指针 */ }
+    }
+    tileDragRef.current = null;
+    tileDropRef.current = null;
+    setTileDrop(null);
+    setTileDragActive(false);
+  }, []);
+
+  /* 兜底：看板卸载（登出/异常切换）时清掉挂在 body 上的跟手浮层 */
+  useEffect(
+    () => () => {
+      const t = tileDragRef.current;
+      if (!t) return;
+      if (t.sourceEl) t.sourceEl.style.opacity = "";
+      if (t.ghost && t.ghost.parentNode) t.ghost.parentNode.removeChild(t.ghost);
+      tileDragRef.current = null;
+    },
+    []
+  );
+
+  const setTileHint = useCallback((hint) => {
+    const prev = tileDropRef.current;
+    if (prev === hint) return;
+    if (prev && hint && prev.cardId === hint.cardId && prev.folderId === hint.folderId && prev.index === hint.index) return;
+    tileDropRef.current = hint;
+    setTileDrop(hint);
+  }, []);
+
+  /* 目标分组 = 指针下的分组卡；插入位按目标磁贴网格的行列中点计算 */
+  const computeTileHint = useCallback((clientX, clientY) => {
+    const el = document.elementFromPoint(clientX, clientY);
+    const card = el && el.closest ? el.closest(".board-card") : null;
+    if (!card || !card.dataset.id || !card.dataset.id.startsWith("f:")) return null;
+    const body = card.querySelector(".board-widget-body[data-drop-folder]");
+    if (!body) return null;
+    const tiles = body.querySelectorAll(".bt");
+    let index = tiles.length;
+    for (let i = 0; i < tiles.length; i++) {
+      const r = tiles[i].getBoundingClientRect();
+      if (clientY < r.top + r.height / 2) { index = i; break; }
+      if (clientY <= r.bottom && clientX < r.left + r.width / 2) { index = i; break; }
+    }
+    return { cardId: card.dataset.id, folderId: body.dataset.dropFolder, index };
+  }, []);
+
   const onBoardPointerDown = useCallback(
     (e) => {
       if (!dndEnabled || e.button > 0) return;
       dragRef.current = null; // 自愈：清掉可能残留的旧拖拽态，保证新交互必定可用
+      cleanupTileDrag();
       const header = e.target.closest(".board-widget-header");
-      if (!header) return;
-      const card = header.closest(".board-card");
-      const container = colsRef.current;
-      if (!card || !container || !card.dataset.id) return;
-      const cardRect = card.getBoundingClientRect();
-      // 指针捕获：拖拽中在容器外松开也能收到 pointerup，避免拖拽状态卡死
-      try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 合成指针无 capture */ }
-      dragRef.current = {
+      if (header) {
+        const card = header.closest(".board-card");
+        const container = colsRef.current;
+        if (!card || !container || !card.dataset.id) return;
+        const cardRect = card.getBoundingClientRect();
+        // 指针捕获：拖拽中在容器外松开也能收到 pointerup，避免拖拽状态卡死
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 合成指针无 capture */ }
+        dragRef.current = {
+          pending: true,
+          id: card.dataset.id,
+          startX: e.clientX,
+          startY: e.clientY,
+          grabDX: e.clientX - cardRect.left,
+          grabDY: e.clientY - cardRect.top,
+          cardW: cardRect.width,
+          curX: e.clientX,
+          curY: e.clientY,
+        };
+        return;
+      }
+      if (e.pointerType === "touch") return; // 触屏保留页面滚动，磁贴拖拽仅鼠标/触控笔
+      const tile = e.target.closest(".bt");
+      if (!tile) return;
+      const card = tile.closest(".board-card");
+      const body = card && card.querySelector(".board-widget-body[data-drop-folder]");
+      const id = tile.dataset.itemId;
+      if (!card || !body || !id) return;
+      const rect = tile.getBoundingClientRect();
+      tileDragRef.current = {
         pending: true,
-        id: card.dataset.id,
+        id,
+        sourceFolderId: body.dataset.dropFolder,
+        sourceEl: tile,
         startX: e.clientX,
         startY: e.clientY,
-        grabDX: e.clientX - cardRect.left,
-        grabDY: e.clientY - cardRect.top,
-        cardW: cardRect.width,
+        grabDX: e.clientX - rect.left,
+        grabDY: e.clientY - rect.top,
         curX: e.clientX,
         curY: e.clientY,
+        pointerId: e.pointerId,
+        ghost: null,
       };
     },
-    [dndEnabled]
+    [dndEnabled, cleanupTileDrag]
   );
 
   /* 悬停列与插入位：列 = x 落入的等宽区间；插入位 = 指针越过该列各卡中点的位置 */
@@ -187,29 +274,79 @@ export default function BookmarkBoard({ col }) {
   const onBoardPointerMove = useCallback(
     (e) => {
       const d = dragRef.current;
-      if (!d) return;
-      d.curX = e.clientX;
-      d.curY = e.clientY;
-      if (d.pending) {
-        if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < DRAG_THRESHOLD) return;
-        d.pending = false;
-        setDragW(d.cardW);
-        setDragId(d.id);
+      if (d) {
+        d.curX = e.clientX;
+        d.curY = e.clientY;
+        if (d.pending) {
+          if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < DRAG_THRESHOLD) return;
+          d.pending = false;
+          setDragW(d.cardW);
+          setDragId(d.id);
+        }
+        // 直接同步处理（不用 rAF：个别内嵌 webview 会停发 rAF 帧回调，拖拽会卡死在起始位）。
+        // 单次开销 = 一次样式写入 + 少量 getBoundingClientRect，且 hint 有相等性守卫，不会渲染风暴。
+        const g = ghostRef.current;
+        if (g) {
+          g.style.transform = `translate(${d.curX - d.grabDX}px, ${d.curY - d.grabDY}px)`;
+          g.style.visibility = "visible"; // 首帧定位后再显示，避免左上角闪现
+        }
+        const hint = computeHint(d.curX, d.curY);
+        if (hint) setDropHint((prev) => (prev && prev.col === hint.col && prev.index === hint.index ? prev : hint));
+        return;
       }
-      // 直接同步处理（不用 rAF：个别内嵌 webview 会停发 rAF 帧回调，拖拽会卡死在起始位）。
-      // 单次开销 = 一次样式写入 + 少量 getBoundingClientRect，且 hint 有相等性守卫，不会渲染风暴。
-      const g = ghostRef.current;
-      if (g) {
-        g.style.transform = `translate(${d.curX - d.grabDX}px, ${d.curY - d.grabDY}px)`;
-        g.style.visibility = "visible"; // 首帧定位后再显示，避免左上角闪现
+      const t = tileDragRef.current;
+      if (!t) return;
+      t.curX = e.clientX;
+      t.curY = e.clientY;
+      if (t.pending) {
+        if (Math.hypot(e.clientX - t.startX, e.clientY - t.startY) < DRAG_THRESHOLD) return;
+        t.pending = false;
+        try { colsRef.current?.setPointerCapture(e.pointerId); } catch { /* 合成指针无 capture */ }
+        const tileRect = t.sourceEl.getBoundingClientRect();
+        const ghost = document.createElement("div");
+        ghost.className = "board-tile-ghost";
+        ghost.style.width = `${tileRect.width}px`;
+        const clone = t.sourceEl.cloneNode(true);
+        clone.removeAttribute("href");
+        clone.removeAttribute("id");
+        clone.style.pointerEvents = "none";
+        ghost.appendChild(clone);
+        ghost.style.visibility = "hidden";
+        document.body.appendChild(ghost);
+        t.ghost = ghost;
+        t.sourceEl.style.opacity = "0.35";
+        setTileDragActive(true);
       }
-      const hint = computeHint(d.curX, d.curY);
-      if (hint) setDropHint((prev) => (prev && prev.col === hint.col && prev.index === hint.index ? prev : hint));
+      if (t.ghost) {
+        t.ghost.style.transform = `translate(${t.curX - t.grabDX}px, ${t.curY - t.grabDY}px)`;
+        t.ghost.style.visibility = "visible";
+      }
+      setTileHint(computeTileHint(t.curX, t.curY));
     },
-    [computeHint]
+    [computeHint, computeTileHint, setTileHint]
   );
 
   const onBoardPointerUp = useCallback(() => {
+    const t = tileDragRef.current;
+    if (t) {
+      const dragged = !t.pending;
+      const drop = tileDropRef.current;
+      if (dragged && drop) {
+        let samePlace = false;
+        if (drop.folderId === t.sourceFolderId) {
+          const folder = findNode(data, drop.folderId)?.node;
+          const from = folder?.children ? folder.children.findIndex((c) => c.id === t.id) : -1;
+          if (from >= 0 && (drop.index === from || drop.index === from + 1)) samePlace = true;
+        }
+        if (!samePlace) col.moveNode(t.id, drop.folderId, drop.index);
+      }
+      if (dragged) {
+        suppressClickRef.current = true;
+        setTimeout(() => { suppressClickRef.current = false; }, 0);
+      }
+      cleanupTileDrag();
+      return;
+    }
     const d = dragRef.current;
     if (!d) return;
     dragRef.current = null;
@@ -223,12 +360,20 @@ export default function BookmarkBoard({ col }) {
     }
     setDragId(null);
     setDropHint(null);
-  }, [baseCols, col]);
-  const onBoardPointerCancel = onBoardPointerUp;
+  }, [baseCols, col, data, cleanupTileDrag]);
   const dropRef = useRef(null); // up 时读最新预览（不依赖闭包 flush 时序）
   useEffect(() => {
     dropRef.current = dragId && dropHint ? { dragId, dropHint } : null;
   }, [dragId, dropHint]);
+  const onBoardPointerCancel = useCallback(() => {
+    if (tileDragRef.current) {
+      cleanupTileDrag();
+      return;
+    }
+    dragRef.current = null;
+    setDragId(null);
+    setDropHint(null);
+  }, [cleanupTileDrag]);
 
   const openFolderManage = useCallback((id) => setManage({ type: "folder", id }), []);
   const openFolderBrowser = useCallback((id) => setBrowsing(id), []);
@@ -304,13 +449,15 @@ export default function BookmarkBoard({ col }) {
           folder={def.folder}
           onOpenFolder={openFolderBrowser}
           onManage={openFolderManage}
+          onReorderNode={col.reorderNode}
+          openInNewTab={openInNewTab}
           dragHandle={handle}
         />
       );
     if (def.kind === "todo")
       return <TodoWidget widget={def.widget} onRemove={col.removeTodo} onUpdate={col.updateTodo} dragHandle={handle} />;
     if (def.kind === "history")
-      return <HistoryWidget widget={def.widget} onRemove={col.removeHistory} onUpdate={col.updateHistory} dragHandle={handle} />;
+      return <HistoryWidget widget={def.widget} onRemove={col.removeHistory} onUpdate={col.updateHistory} openInNewTab={openInNewTab} dragHandle={handle} />;
     return <IframeWidget widget={def.widget} onRemove={col.removeIframe} onUpdate={col.updateIframe} dragHandle={handle} />;
   };
 
@@ -320,7 +467,17 @@ export default function BookmarkBoard({ col }) {
     !iframeWidgets.length && !todoWidgets.length && !historyWidgets.length && (folders || []).every((f) => !(f.children || []).length);
 
   return (
-    <div className={`bookmark-board board-rgl cols-${colCount}${dragId ? " dragging" : ""}`} ref={setBoardEl}>
+    <div
+      className={`bookmark-board board-rgl cols-${colCount}${dragId || tileDragActive ? " dragging" : ""}`}
+      ref={setBoardEl}
+      onDragStart={(e) => e.preventDefault()}
+      onClickCapture={(e) => {
+        if (!suppressClickRef.current) return;
+        e.preventDefault();
+        e.stopPropagation();
+        suppressClickRef.current = false;
+      }}
+    >
       {isEmptyBoard && (
         <div className="board-onboarding">
           {hasAnyContent ? (
@@ -357,7 +514,7 @@ export default function BookmarkBoard({ col }) {
                 <div
                   key={id}
                   data-id={id}
-                  className={`board-card${id === dragId ? " dragging-src" : ""}`}
+                  className={`board-card${id === dragId ? " dragging-src" : ""}${tileDrop?.cardId === id ? " tile-drop-target" : ""}`}
                 >
                   <div
                     className="board-card-inner"
@@ -545,10 +702,10 @@ export default function BookmarkBoard({ col }) {
         </div>
       )}
 
-      {manage && <Suspense fallback={null}><ManageSheet col={col} target={manage} onClose={() => setManage(null)} /></Suspense>}
+      {manage && <Suspense fallback={null}><ManageSheet col={col} target={manage} onClose={() => setManage(null)} openInNewTab={openInNewTab} /></Suspense>}
       {browsing && (
         <Suspense fallback={null}>
-          <FolderBrowser folderId={browsing} data={data} onClose={() => setBrowsing(null)} />
+          <FolderBrowser folderId={browsing} data={data} onClose={() => setBrowsing(null)} openInNewTab={openInNewTab} />
         </Suspense>
       )}
     </div>

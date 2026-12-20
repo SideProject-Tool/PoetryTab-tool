@@ -4,7 +4,7 @@ import { useState, useRef, useEffect, useMemo } from "react";
 /**
  * 全局收藏搜索：实时过滤全部分组内书签。
  * 支持拼音全拼/首字母匹配（gh → GitHub、wb → 微博；pinyin-pro 按需加载，不进主包）。
- * Enter 打开选中项（打开后清空关键词便于连续跳转），↑↓ 切换，Esc 清空；Ctrl+点击 新标签打开
+ * Enter 打开选中项（打开后清空关键词便于连续跳转），↑↓ 切换，Esc 清空；Ctrl/Cmd+点击或 Ctrl/Cmd+Enter 新标签打开
  */
 import { openUrl } from "../../../platform";
 import { safeUrl } from "../services/collection";
@@ -17,7 +17,7 @@ function paletteColor(str) {
   return PALETTE[Math.abs(h) % PALETTE.length];
 }
 
-export default function BookmarkSearch({ items = [], engine = SEARCH_ENGINES.baidu }) {
+export default function BookmarkSearch({ items = [], engine = SEARCH_ENGINES.baidu, openInNewTab = false }) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [pinyinFns, setPinyinFns] = useState(null); // { pinyin } 懒加载后的模块
@@ -79,18 +79,19 @@ export default function BookmarkSearch({ items = [], engine = SEARCH_ENGINES.bai
     el?.scrollIntoView({ block: "nearest" });
   }, [activeIndex]);
 
-  const openItem = (item, newTab) => {
+  const openItem = (item, forceNewTab) => {
     const url = safeUrl(item.url); // 渲染/打开前复核：失效或不安全协议直接忽略
     if (!url) return;
-    openUrl(url, { newTab });
+    openUrl(url, { newTab: openInNewTab || Boolean(forceNewTab) });
     setQuery(""); // 打开后清空关键词，便于连续跳转多个结果
   };
 
-  /* 收藏无命中：回车/点提示行 → 用当前设置的搜索引擎网页搜索（新标签打开，保留看板页） */
-  const webSearch = () => {
+  /* 收藏无命中：回车/点提示行 → 用当前设置的搜索引擎网页搜索（遵循默认打开方式，Ctrl/Cmd 强制新标签） */
+  const webSearch = (e) => {
     const q = query.trim();
     if (!q) return;
-    openUrl(engine.url + encodeURIComponent(q));
+    const forceNewTab = Boolean(e && (e.ctrlKey || e.metaKey || e.button === 1));
+    openUrl(engine.url + encodeURIComponent(q), { newTab: openInNewTab || forceNewTab });
     setQuery("");
   };
 
@@ -104,7 +105,7 @@ export default function BookmarkSearch({ items = [], engine = SEARCH_ENGINES.bai
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (results.length) openItem(results[activeIndex] || results[0], e.ctrlKey || e.metaKey);
-      else webSearch();
+      else webSearch(e);
     } else if (e.key === "Escape") {
       setQuery("");
       inputRef.current?.blur();
@@ -152,7 +153,7 @@ export default function BookmarkSearch({ items = [], engine = SEARCH_ENGINES.bai
                 key={item.id}
                 type="button"
                 className={`bookmark-search-row ${index === activeIndex ? "active" : ""}`}
-                onClick={(e) => openItem(item, e.ctrlKey || e.metaKey)}
+                onClick={(e) => openItem(item, e.ctrlKey || e.metaKey || e.button === 1)}
                 onMouseEnter={() => setActiveIndex(index)}
               >
                 <span className="bt-icon" style={{ width: "1.15rem", height: "1.15rem", fontSize: "0.6rem", color: tint, background: tint + "1c" }}>
@@ -169,7 +170,7 @@ export default function BookmarkSearch({ items = [], engine = SEARCH_ENGINES.bai
       {/* 无命中提示行：回车或点击直达网页搜索 */}
       {query.trim() && results.length === 0 && (
         <div className="bookmark-search-dropdown">
-          <button type="button" className="bookmark-search-row" onClick={webSearch}>
+          <button type="button" className="bookmark-search-row" onClick={(e) => webSearch(e)}>
             <span className="bt-label">没有匹配的收藏 — 回车用 {engine.label} 搜索「{query.trim()}」</span>
           </button>
         </div>

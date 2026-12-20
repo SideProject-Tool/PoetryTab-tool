@@ -104,7 +104,7 @@ node scripts/release.mjs 1.4.1 --skip-live-smoke
 
 **脚本完成后仍需人工**（脚本无法替代）：
 
-1. 浏览器手工回归：登录 → 建分组/子分组 → 批量收录 → 拖拽（列内+跨列）→ 390px 手机视口（见「改动后验证」）
+1. 按「改动后验证」在 Windows Chrome 本地扩展手工回归：登录 → 建分组/子分组 → 批量收录 → 拖拽（列内+跨列+磁贴跨分组+子分组标签排序）→ 分组卡内磁贴行数随看板列数映射（5→3、4→4、3→6、2→8，手机单列→4）（见「改动后验证」）
 2. git 提交推送（版本号变更 + 本次发布说明）
 3. 商店上传 zip 并更新权限/数据使用说明（如有变化）
 
@@ -113,7 +113,7 @@ node scripts/release.mjs 1.4.1 --skip-live-smoke
 - 本地构建（`pnpm build`）带 key 固定扩展 ID；商店构建（脚本内 `STORE_BUILD=1`）剔除 key，由商店重新签名（扩展 ID 与本地不同）
 - 商店审核要点：`bookmarks` 权限需填用途说明（「导入浏览器书签」功能，仅在用户主动点击导入时读取）；数据使用声明如实勾选（收藏数据同步到自有服务器 sync.pathmemos.com，不与第三方共享）；新增权限会触发更严格审核
 - `store/` 目录是商店素材（截图 1280×800、图标）；提交前截图需与当前界面核对，不符则重截
-- **扩展分发**：`pnpm build` 后加载 `.output/chrome-mv3`，或 `pnpm zip` 出包。云同步端点 URL 内置于构建产物（`src/pages/newtab/services/constants.js` 的 `CLOUD_SYNC.url`）；会话令牌为登录后运行时下发（PBKDF2 派生 authKey → 服务器会话令牌，存 localStorage `pt.session`），构建产物中不含任何静态 token。
+- **扩展分发**：`pnpm build` 后加载 `.output/chrome-mv3`，或 `pnpm zip` 出包；本地验证按「改动后验证」同步到 Windows 预览目录。云同步端点 URL 内置于构建产物（`src/pages/newtab/services/constants.js` 的 `CLOUD_SYNC.url`）；会话令牌为登录后运行时下发（PBKDF2 派生 authKey → 服务器会话令牌，存 localStorage `pt.session`），构建产物中不含任何静态 token。
 
 ## 代码结构（改哪里）
 
@@ -131,16 +131,29 @@ worker/src/worker.js 同步 API（部署源；改动后跑 node scripts/test-wor
 assets/fonts/        江西拙楷字体（pnpm split 子集化）
 ```
 
-## 改动后验证（由用户执行）
+## 改动后验证（Windows Chrome 本地扩展，由用户执行）
 
-**分工约定：AI 开发完成 = 代码完成 + 双端构建通过（`pnpm build` / `pnpm build:web`）+ 相关文档已回写，到此为止。AI 不做浏览器验证/回归，直接向用户汇报改动点与建议验证步骤，验证由用户执行。**
+### 验证通道（固定约定）
+
+- **目标环境**：**Windows 上的 Chrome**；验证方式为**本地加载已解压扩展**（`chrome://extensions` → 开启「开发者模式」→「加载已解压的扩展程序」）。不使用商店包，也不用线上网页版验收。
+- **固定预览目录**：`C:\Users\chenp\poetrytab-preview\`（根目录含 `manifest.json`）。控制机可通过 `ssh windows` 免密访问；该目录已建立并同步了当前构建。
+- **每次修改后的交付**：控制机完成 `pnpm build` 后，把 `.output/chrome-mv3` 覆盖同步到预览目录：
+  ```bash
+  ssh windows 'New-Item -ItemType Directory -Force -Path "C:\Users\chenp\poetrytab-preview" | Out-Null'
+  scp -r .output/chrome-mv3/. windows:C:/Users/chenp/poetrytab-preview/
+  ```
+  同步完成后由用户在扩展管理页点击该扩展的「重新加载」，再打开新标签页手动验证。若构建产物删过文件，先清空预览目录再全量复制。
+- **测试账号**：本地扩展连接的是生产云同步，必须使用一次性测试账号（如 `opt-chk-<随机>`），不要登录真实账号。
+- **自动化边界**：用户明确要求**不做 Playwright/E2E 自动化，也不以网页版临时预览 URL 作为验收通道**；每次改动都由用户手动验证。AI 不自行进行浏览器回归；`node scripts/test-worker.mjs` 等 Worker/发布门禁仍按本文件其他章节执行。若 Windows 或预览目录临时不可达，先与用户沟通，不要擅自切换验证通道。
+
+**分工约定：AI 开发完成 = 代码完成 + 双端构建通过（`pnpm build` / `pnpm build:web`）+ 相关文档已回写 + `.output/chrome-mv3` 已同步到 Windows 预览目录，到此为止。AI 不替用户做浏览器验证/回归，直接汇报改动点与手工验证步骤，验证由用户执行。**
 
 - 线上排障：网页版的页面内网络日志**永远开启**（fetch/PBKDF2 起止与耗时、JS 异常写入 localStorage `pt.netlog` 环形缓冲，最近 60 条，不含用户数据）——失败后带 `?debug=1` 打开（如 `https://sync.pathmemos.com/?debug=1`）会显示面板并**回放此前记录**，一键复制，用于无 Mac 时排查 iOS Safari/Edge 等 WKWebView 设备；应用侧可通过 `window.__ptDebugLog()` 上报关键事件
 
 - 汇报时建议附：改动了什么、用户应重点验证哪些交互（可参考下方手工回归要点）
 - Worker 自测与发布门禁由 `node scripts/release.mjs` 自动执行（test-worker / 线上校验 / 冒烟），属发布流程而非开发验证
-- 手工回归要点（供用户验证参考）：登录门 → 建分组/子分组 → 批量收录 → 拖拽（列内 + 跨列）→ 390px 手机视口单列
-- E2E 自动化暂缺；如需补自动化，基于列式布局编写 Playwright 断言
+- 手工回归要点（供用户验证参考）：登录门 → 建分组/子分组 → 批量收录 → 进入页面不自动抓取图标、缺图标显示字母 → 分组图标上传（透明 PNG 圆角裁剪无外框）、单站「刷新图标」与工具栏「刷新本组图标」（手动图标保留、进度提示）→ 拖拽（列内 + 跨列 + 磁贴跨分组 + 子分组标签排序）→ 切换看板列数时磁贴每行数量映射正确（5→3、4→4、3→6、2→8）→ 同列数下缩窄窗口间距/图标收缩 → iframe 标题栏悬停浮现 → 卡片右上角数量/操作按钮默认隐藏、悬停或聚焦才出现 → 打开网址默认当前标签页/可切换新标签页 + Ctrl/⌘ 点击强制新标签 → 刷新/新开标签页缓存复用
+- 不做 E2E 自动化（用户明确要求每次手动验证）
 
 ## 云端数据契约（详见 docs/sync-and-data.md —— 唯一权威）
 

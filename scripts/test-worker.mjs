@@ -197,6 +197,92 @@ check("favicon 回源成功", r.status === 200 && (r.headers.get("Content-Type")
 const firstBody = await r.clone().arrayBuffer();
 r = await call("/api/favicon?domain=example.com");
 check("favicon 二次走缓存", r.status === 200 && (await r.arrayBuffer()).byteLength === firstBody.byteLength, r.status);
+globalThis.fetch = async (up) => {
+  if (String(up).includes("google.com")) return new Response(new Uint8Array([1, 2, 3, 4, 5]), { status: 200, headers: { "Content-Type": "image/png" } });
+  return new Response(null, { status: 404 });
+};
+r = await call("/api/favicon?domain=example.com&refresh=1");
+check("favicon refresh=1 绕过缓存重新抓取", r.status === 200 && r.headers.get("Cache-Control") === "no-store" && (await r.arrayBuffer()).byteLength === 5, r.status);
+r = await call("/api/favicon?domain=example.com");
+check("favicon 强制刷新后写回缓存", r.status === 200 && (await r.arrayBuffer()).byteLength === 5, r.status);
+globalThis.fetch = async (up) => {
+  if (String(up) === "https://direct.example/favicon.ico") {
+    return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200, headers: { "Content-Type": "image/x-icon" } });
+  }
+  return new Response(null, { status: 404 });
+};
+r = await call("/api/favicon?domain=direct.example");
+check("favicon 优先站点自身 favicon.ico", r.status === 200 && (r.headers.get("Content-Type") || "").includes("icon"), r.status);
+globalThis.fetch = async (up) => {
+  const target = String(up);
+  if (target === "https://site.example/") {
+    return new Response('<html><head><link rel="icon" href="/assets/icon.png"></head></html>', {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  }
+  if (target === "https://site.example/assets/icon.png") {
+    return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200, headers: { "Content-Type": "image/png" } });
+  }
+  return new Response(null, { status: 404 });
+};
+r = await call("/api/favicon?domain=site.example");
+check("favicon 解析页面 link rel=icon", r.status === 200 && (await r.arrayBuffer()).byteLength === 4, r.status);
+globalThis.fetch = async (up) => {
+  if (String(up) === "https://data.example/") {
+    return new Response(
+      '<html><head><link rel="shortcut icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3C%2Fsvg%3E"></head></html>',
+      { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } }
+    );
+  }
+  return new Response(null, { status: 404 });
+};
+r = await call("/api/favicon?domain=data.example");
+check("favicon 解析页面 shortcut icon 的 data URI", r.status === 200 && (r.headers.get("Content-Type") || "").includes("svg"), r.status);
+globalThis.fetch = async (up) => {
+  const target = String(up);
+  if (target === "https://path.example/") {
+    return new Response('<html><head><link rel="icon" href="data:image/svg+xml,%3Csvg%20fill%3D%22%23root%22%2F%3E"></head></html>', {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  }
+  if (target === "https://path.example/app") {
+    return new Response('<html><head><link rel="icon" href="data:image/svg+xml,%3Csvg%20fill%3D%22%23page%22%2F%3E"></head></html>', {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  }
+  return new Response(null, { status: 404 });
+};
+r = await call("/api/favicon?domain=path.example&p=" + encodeURIComponent("/app"));
+check("favicon 按页面路径解析 data URI 图标", r.status === 200 && (await r.text()).includes("#page"), r.status);
+const lowPng = new Uint8Array(24);
+lowPng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+lowPng[19] = 32;
+lowPng[23] = 32;
+globalThis.fetch = async (up) => {
+  const target = String(up);
+  if (target === "https://hq.example/favicon.ico") {
+    return new Response(lowPng, { status: 200, headers: { "Content-Type": "image/png" } });
+  }
+  if (target === "https://hq.example/") {
+    return new Response('<html><head><link rel="icon" type="image/svg+xml" href="/icon.svg"></head></html>', {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  }
+  if (target === "https://hq.example/icon.svg") {
+    return new Response('<svg xmlns="http://www.w3.org/2000/svg"><rect width="32" height="32" fill="#hq"/></svg>', {
+      status: 200,
+      headers: { "Content-Type": "image/svg+xml" },
+    });
+  }
+  return new Response(null, { status: 404 });
+};
+r = await call("/api/favicon?domain=hq.example");
+const upgraded = await r.text();
+check("favicon 低分辨率时升级页面 SVG", r.status === 200 && (r.headers.get("Content-Type") || "").includes("svg") && upgraded.includes("#hq"), r.status);
 globalThis.fetch = realFetch;
 const badDomain = "evil.com/../../x";
 r = await call("/api/favicon?domain=" + encodeURIComponent(badDomain));

@@ -7,6 +7,7 @@
  * - 收录：右上「＋收录」在列表顶部插入编辑行（与编辑同一表单）；标题留空自动取网页标题
  * - 批量：工具栏「批量」展开多行录入层（一行一条），不遮挡列表
  * - 搜索：按标题/网址过滤当前列表（过滤时暂停排序）
+ * - 图标：不再随每次打开自动抓取；书签行 ⋯ 支持上传/更换/清除/重新抓取，工具栏支持「刷新本组图标」（书签 fetch 图标批量刷新，手动上传的保留）；图标压缩为 96x96 PNG 存 favicon 随账号同步
  * - 删除：书签即删（底部撤销 toast 兜底）；含内容的子分组需在菜单内二次确认
  *
  * target: {type:"folder", id}
@@ -24,9 +25,13 @@ import {
   IoSearchOutline as SearchIcon,
   IoOpenOutline as OpenIcon,
   IoFolderOutline as FolderIcon,
+  IoImageOutline as ImageIcon,
+  IoReloadOutline as ResetIcon,
+  IoRefreshOutline as RefetchIcon,
 } from "react-icons/io5";
 import { openUrl } from "../../../../platform";
-import { findNode, safeUrl } from "../../services/collection";
+import { findNode, safeUrl, isPrivateHost } from "../../services/collection";
+import { CLOUD_SYNC, FAVICON_PROXY_VERSION } from "../../services/constants";
 import { fetchPageTitle } from "../../services/meta";
 import FolderBrowser from "./FolderBrowser";
 import Popover from "./Popover";
@@ -62,6 +67,16 @@ function parseBatch(text) {
   return out;
 }
 
+/** 当前分组下所有书签（含子分组） */
+function collectBookmarkNodes(node) {
+  const out = [];
+  for (const child of node?.children || []) {
+    if (child.children) out.push(...collectBookmarkNodes(child));
+    else if (child.url) out.push(child);
+  }
+  return out;
+}
+
 /** 未填名称的条目：后台逐个取标题并回填（失败保持网址名） */
 function fillTitles(items, ids, apply) {
   (async () => {
@@ -71,6 +86,214 @@ function fillTitles(items, ids, apply) {
       if (t) apply(ids[i], { title: t });
     }
   })();
+}
+
+/** 本地图标文件 → 96x96 PNG data URL（裁掉透明/白底留白、保持比例、透明底），避免把原图过大写入云端数据 */
+async function fileToFaviconDataUrl(file, size = 96) {
+  const looksImage = file && (file.type.startsWith("image/") || /\.(ico|svg|png|jpe?g|webp|gif|bmp)$/i.test(file.name || ""));
+  if (!looksImage) throw new Error("not-image");
+  if (file.size > 5 * 1024 * 1024) throw new Error("too-large");
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("decode"));
+      el.src = url;
+    });
+    const sw = img.naturalWidth || size;
+    const sh = img.naturalHeight || size;
+    /* 先缩到最多 512px 扫描透明边（大图不占内存），裁掉透明留白后再缩到 96 方形画布 */
+    const scanScale = Math.min(1, 512 / Math.max(sw, sh));
+    const scanW = Math.max(1, Math.round(sw * scanScale));
+    const scanH = Math.max(1, Math.round(sh * scanScale));
+    const scan = document.createElement("canvas");
+    scan.width = scanW;
+    scan.height = scanH;
+    const sctx = scan.getContext("2d", { willReadFrequently: true });
+    if (!sctx) throw new Error("canvas");
+    sctx.imageSmoothingQuality = "high";
+    sctx.drawImage(img, 0, 0, scanW, scanH);
+    let left = 0;
+    let top = 0;
+    let right = scanW - 1;
+    let bottom = scanH - 1;
+    try {
+      const scanData = sctx.getImageData(0, 0, scanW, scanH);
+      const data = scanData.data;
+      /* 从四边向内泛洪去掉与边缘连通的近白背景；被轮廓包住的白色细节会保留 */
+      const visited = new Uint8Array(scanW * scanH);
+      const stack = [];
+      const isNearWhite = (p) => {
+        const i = p * 4;
+        return data[i + 3] > 240 && data[i] > 240 && data[i + 1] > 240 && data[i + 2] > 240;
+      };
+      const push = (p) => {
+        if (!visited[p] && isNearWhite(p)) {
+          visited[p] = 1;
+          stack.push(p);
+        }
+      };
+      for (let x = 0; x < scanW; x++) {
+        push(x);
+        push((scanH - 1) * scanW + x);
+      }
+      for (let y = 0; y < scanH; y++) {
+        push(y * scanW);
+        push(y * scanW + scanW - 1);
+      }
+      while (stack.length) {
+        const p = stack.pop();
+        data[p * 4 + 3] = 0;
+        const x = p % scanW;
+        const y = (p - x) / scanW;
+        if (x > 0) push(p - 1);
+        if (x < scanW - 1) push(p + 1);
+        if (y > 0) push(p - scanW);
+        if (y < scanH - 1) push(p + scanW);
+      }
+      sctx.putImageData(scanData, 0, 0);
+      let minX = scanW;
+      let minY = scanH;
+      let maxX = -1;
+      let maxY = -1;
+      for (let y = 0; y < scanH; y++) {
+        const row = y * scanW * 4;
+        for (let x = 0; x < scanW; x++) {
+          if (data[row + x * 4 + 3] <= 8) continue;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+      if (maxX < 0) throw new Error("empty");
+      left = minX;
+      top = minY;
+      right = maxX;
+      bottom = maxY;
+    } catch (err) {
+      if (err && err.message === "empty") throw err;
+      /* 像素不可读时保留整图 */
+    }
+    const cropW = right - left + 1;
+    const cropH = bottom - top + 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("canvas");
+    const scale = Math.min(size / cropW, size / cropH);
+    const w = Math.max(1, Math.round(cropW * scale));
+    const h = Math.max(1, Math.round(cropH * scale));
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(scan, left, top, cropW, cropH, Math.round((size - w) / 2), Math.round((size - h) / 2), w, h);
+    return canvas.toDataURL("image/png");
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/* 手动刷新图标：公共站点走 Worker 代理，内网/直连兜底用浏览器网络 */
+function iconCandidateUrls(parsed) {
+  const urls = [];
+  const origin = `${parsed.protocol}//${parsed.host}`;
+  for (const path of ["/favicon.ico", "/favicon.svg", "/apple-touch-icon.png"]) urls.push(`${origin}${path}`);
+  if (!isPrivateHost(parsed.hostname) && !/^www\./i.test(parsed.hostname)) {
+    urls.push(`https://www.${parsed.hostname}/favicon.ico`);
+  }
+  return urls;
+}
+
+function withIconCacheBust(url, stamp = Date.now()) {
+  return `${url}${url.includes("?") ? "&" : "?"}r=${stamp}`;
+}
+
+function fetchWithTimeout(url, init = {}, timeoutMs = 8000) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), timeoutMs);
+  return fetch(url, { ...init, signal: ac.signal }).finally(() => clearTimeout(timer));
+}
+
+function imageCanLoad(url, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    img.onload = () => finish(true);
+    img.onerror = () => finish(false);
+    img.src = url;
+  });
+}
+
+async function blobToFaviconDataUrl(blob, contentType) {
+  const type = (contentType || blob.type || "image/png").toLowerCase();
+  if (!type.startsWith("image/") || !blob.size) return "";
+  try {
+    return await fileToFaviconDataUrl(new File([blob], "icon", { type }));
+  } catch {
+    return "";
+  }
+}
+
+async function fetchDirectIcon(candidateUrl) {
+  let res;
+  try {
+    res = await fetchWithTimeout(candidateUrl, { cache: "no-store" }, 4000);
+  } catch (err) {
+    if (err && (err.name === "TimeoutError" || err.name === "AbortError")) return "";
+    /* 跨域限制/协议限制：fetch 读不到时，<img> 仍可能显示（例如本地站点），仅保存 URL */
+    return (await imageCanLoad(candidateUrl)) ? withIconCacheBust(candidateUrl) : "";
+  }
+  if (!res.ok) return "";
+  const ct = (res.headers.get("Content-Type") || "").toLowerCase();
+  if (!ct.startsWith("image/")) return "";
+  try {
+    return await blobToFaviconDataUrl(await res.blob(), ct);
+  } catch {
+    return "";
+  }
+}
+
+async function fetchIconValue(row, { force = false } = {}) {
+  const raw = safeUrl(row.url);
+  if (!raw) return "";
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return "";
+  }
+  if (!isPrivateHost(parsed.hostname)) {
+    const page = encodeURIComponent(parsed.pathname + parsed.search);
+    try {
+      const res = await fetchWithTimeout(
+        `${CLOUD_SYNC.url}/api/favicon?domain=${encodeURIComponent(parsed.hostname)}&p=${page}&v=${FAVICON_PROXY_VERSION}${force ? "&refresh=1" : ""}&_=${Date.now()}`,
+        { cache: "no-store" },
+        12000
+      );
+      if (res.ok) {
+        const ct = (res.headers.get("Content-Type") || "").toLowerCase();
+        if (ct.startsWith("image/")) {
+          const dataUrl = await blobToFaviconDataUrl(await res.blob(), ct);
+          if (dataUrl) return dataUrl;
+        }
+      }
+    } catch { /* 代理失败继续直连兜底 */ }
+  }
+  for (const candidate of iconCandidateUrls(parsed)) {
+    const value = await fetchDirectIcon(candidate);
+    if (value) return value;
+  }
+  return "";
 }
 
 /* ---------- 行内编辑器（新增/编辑共用） ---------- */
@@ -127,7 +350,7 @@ function RowEditor({ initial, onSave, onCancel }) {
 
 /* ---------- 行 ⋯ 菜单 ---------- */
 
-function RowMenu({ row, anchor, onClose, onEdit, onOpen, onDelete }) {
+function RowMenu({ row, anchor, onClose, onEdit, onOpen, onPickIcon, onClearIcon, onRefetchIcon, onDelete }) {
   const [confirmDel, setConfirmDel] = useState(false);
   const hasChildren = !!row.children;
   return (
@@ -137,8 +360,23 @@ function RowMenu({ row, anchor, onClose, onEdit, onOpen, onDelete }) {
         <EditIcon className="w-4 h-4" /> 编辑
       </button>
       {!hasChildren && (
-        <button type="button" onClick={() => { onOpen(); onClose(); }}>
+        <button type="button" onClick={(e) => { onOpen(e); onClose(); }}>
           <OpenIcon className="w-4 h-4" /> 打开网址
+        </button>
+      )}
+      {!hasChildren && (
+        <button type="button" onClick={() => { onPickIcon(); onClose(); }}>
+          <ImageIcon className="w-4 h-4" /> {row.favicon ? "更换图标" : "上传图标"}
+        </button>
+      )}
+      {!hasChildren && row.favicon && (
+        <button type="button" onClick={() => { onClearIcon(); onClose(); }}>
+          <ResetIcon className="w-4 h-4" /> 清除图标
+        </button>
+      )}
+      {!hasChildren && (
+        <button type="button" onClick={() => { onRefetchIcon(); onClose(); }}>
+          <RefetchIcon className="w-4 h-4" /> 重新抓取图标
         </button>
       )}
       {confirmDel && hasChildren ? (
@@ -165,7 +403,7 @@ function RowMenu({ row, anchor, onClose, onEdit, onOpen, onDelete }) {
 
 /* ---------- 主组件 ---------- */
 
-export default function ManageSheet({ col, target, onClose }) {
+export default function ManageSheet({ col, target, onClose, openInNewTab }) {
   const rootNode = col.data ? findNode(col.data, target.id)?.node : null;
 
   /* 当前所在节点：根分组 或 子分组 */
@@ -174,6 +412,8 @@ export default function ManageSheet({ col, target, onClose }) {
   const currentNode = node;
 
   const items = currentNode?.children || [];
+  const currentBookmarks = collectBookmarkNodes(currentNode);
+  const refreshableCount = currentBookmarks.filter((r) => !r.favicon || r.faviconSource === "fetch").length;
 
   const [q, setQ] = useState("");
 
@@ -197,6 +437,8 @@ export default function ManageSheet({ col, target, onClose }) {
   /* 批量选择与移动 */
   const [selected, setSelected] = useState([]);
   const [moveMenu, setMoveMenu] = useState(null); // {anchor}
+  const [groupRefreshing, setGroupRefreshing] = useState(false);
+  const iconBusyRef = useRef(new Set());
   const toggleSelect = (id) =>
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
 
@@ -294,9 +536,104 @@ export default function ManageSheet({ col, target, onClose }) {
     if (original.children) {
       applyPatch(id, { title });
     } else {
-      applyPatch(id, { title: title || url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, ""), url });
+      const patch = { title: title || url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, ""), url };
+      if (original.url !== url && original.faviconSource === "fetch") {
+        patch.favicon = "";
+        patch.faviconSource = "";
+      }
+      applyPatch(id, patch);
     }
     setEditingId(null);
+  };
+
+  const openBookmark = (row, e) => {
+    const u = safeUrl(row.url);
+    if (!u) return;
+    const forceNewTab = Boolean(e && (e.ctrlKey || e.metaKey || e.button === 1));
+    openUrl(u, { newTab: openInNewTab || forceNewTab });
+  };
+
+  const pickIcon = (row) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.onchange = async () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      try {
+        const dataUrl = await fileToFaviconDataUrl(file);
+        applyPatch(row.id, { favicon: dataUrl, faviconSource: "manual" });
+        setHint("图标已更新");
+        setTimeout(() => setHint(""), 3000);
+      } catch {
+        setHint("图标读取失败，请换一张图片（支持 PNG/JPG/WebP/SVG/ICO，≤5MB）");
+        setTimeout(() => setHint(""), 5000);
+      }
+    };
+    input.click();
+  };
+
+  const clearIcon = (row) => {
+    applyPatch(row.id, { favicon: "", faviconSource: "" });
+    setHint("已清除图标");
+    setTimeout(() => setHint(""), 3000);
+  };
+
+  const saveFetchedIcon = async (row, opts) => {
+    if (iconBusyRef.current.has(row.id)) return false;
+    iconBusyRef.current.add(row.id);
+    try {
+      const value = await fetchIconValue(row, opts);
+      if (!value) return false;
+      applyPatch(row.id, { favicon: value, faviconSource: "fetch" });
+      return true;
+    } catch {
+      return false;
+    } finally {
+      iconBusyRef.current.delete(row.id);
+    }
+  };
+
+  const refetchIcon = async (row) => {
+    if (iconBusyRef.current.has(row.id)) return;
+    setHint("正在重新抓取图标…");
+    /* 单站对已有图标强制回源；没有图标时优先复用 Worker 缓存 */
+    const ok = await saveFetchedIcon(row, { force: Boolean(row.favicon) });
+    setHint(ok ? "已重新抓取图标" : "没有抓到可用图标，可换一个网站或手动上传");
+    setTimeout(() => setHint(""), 4000);
+  };
+
+  const refreshGroupIcons = async () => {
+    if (groupRefreshing) return;
+    const targets = currentBookmarks.filter(
+      (r) => (!r.favicon || r.faviconSource === "fetch") && !iconBusyRef.current.has(r.id)
+    );
+    if (!targets.length) {
+      setHint("本组没有需要刷新的图标");
+      setTimeout(() => setHint(""), 3000);
+      return;
+    }
+    setGroupRefreshing(true);
+    const queue = targets.slice();
+    const total = queue.length;
+    let done = 0;
+    let ok = 0;
+    setHint(`正在刷新图标 0/${total}…`);
+    const worker = async () => {
+      for (;;) {
+        const row = queue.shift();
+        if (!row) return;
+        const success = await saveFetchedIcon(row);
+        if (success) ok++;
+        done++;
+        setHint(`正在刷新图标 ${done}/${total}…`);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, total) }, worker));
+    setGroupRefreshing(false);
+    const manual = currentBookmarks.filter((r) => r.favicon && r.faviconSource !== "fetch").length;
+    setHint(`已刷新 ${ok}/${total} 个图标${manual ? `，保留 ${manual} 个手动图标` : ""}`);
+    setTimeout(() => setHint(""), 5000);
   };
 
   const deleteRow = (row) => {
@@ -402,6 +739,19 @@ export default function ManageSheet({ col, target, onClose }) {
           </span>
           {!isFolder && row.url && <span className="ms-row-sub">{row.url}</span>}
         </div>
+        {!isFolder && row.url && (
+          <button
+            type="button"
+            className="ms-row-open ms-row-refresh"
+            title="刷新图标"
+            onClick={(e) => {
+              e.stopPropagation();
+              refetchIcon(row);
+            }}
+          >
+            <RefetchIcon className="w-4 h-4" />
+          </button>
+        )}
         {!isFolder && (
           <button
             type="button"
@@ -409,8 +759,7 @@ export default function ManageSheet({ col, target, onClose }) {
             title="打开网址"
             onClick={(e) => {
               e.stopPropagation();
-              const u = safeUrl(row.url);
-              if (u) openUrl(u);
+              openBookmark(row, e);
             }}
           >
             <OpenIcon className="w-4 h-4" />
@@ -435,7 +784,10 @@ export default function ManageSheet({ col, target, onClose }) {
               anchor={menu.anchor}
               onClose={closeMenus}
               onEdit={() => setEditingId(row.id)}
-              onOpen={() => { const u = safeUrl(row.url); if (u) openUrl(u); }}
+              onOpen={(e) => openBookmark(row, e)}
+              onPickIcon={() => pickIcon(row)}
+              onClearIcon={() => clearIcon(row)}
+              onRefetchIcon={() => refetchIcon(row)}
               onDelete={() => deleteRow(row)}
             />
           )}
@@ -657,6 +1009,15 @@ export default function ManageSheet({ col, target, onClose }) {
               </div>
               <button
                 type="button"
+                className="ms-btn"
+                disabled={groupRefreshing || refreshableCount === 0}
+                title="刷新本组缺图标或自动抓取的图标（优先使用 Worker 缓存；手动上传的图标会保留）"
+                onClick={refreshGroupIcons}
+              >
+                <RefetchIcon className="w-4 h-4" /> {groupRefreshing ? "刷新中…" : "刷新本组图标"}
+              </button>
+              <button
+                type="button"
                 className="ms-btn primary"
                 onClick={() => { setEditingId("new"); setBatchOpen(false); }}
               >
@@ -782,7 +1143,7 @@ export default function ManageSheet({ col, target, onClose }) {
         </div>
 
         {/* 更深层文件夹浏览（子分组内的子文件夹） */}
-        {browsing && <FolderBrowser folderId={browsing} data={col.data} onClose={() => setBrowsing(null)} />}
+        {browsing && <FolderBrowser folderId={browsing} data={col.data} onClose={() => setBrowsing(null)} openInNewTab={openInNewTab} />}
       </div>
     </div>
   );

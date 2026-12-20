@@ -10,7 +10,7 @@ import {
   IoArrowUndoOutline as UndoIcon,
   IoCloseOutline as CloseIcon,
 } from "react-icons/io5";
-import { SEARCH_ENGINES } from "../services/constants";
+import { SEARCH_ENGINES, SYNC_FREQ_OPTIONS } from "../services/constants";
 import { openUrl, getBrowserBookmarks, IS_EXT } from "../../../platform";
 import { parseNetscapeHtml } from "../services/bookmarks";
 import PoemLibManager from "./PoemLibManager";
@@ -119,13 +119,18 @@ export default function SettingsModal({ col, onClose }) {
     poemSpace: 0,
     pageBgLight: "",
     pageBgDark: "",
-    syncFreq: 10,
+    openMode: "current",
+    syncFreq: 1440,
+    syncFreqTouched: false,
     ...(col.data?.settings || {}),
   };
-  const syncFreq = [10, 30, 60].includes(Number(settings.syncFreq)) ? Number(settings.syncFreq) : 10;
+  const syncFreq = SYNC_FREQ_OPTIONS.some((o) => o.value === Number(settings.syncFreq))
+    ? Number(settings.syncFreq)
+    : 1440;
   const hiddenCards = Array.isArray(settings.hiddenCards) ? settings.hiddenCards : [];
   const poemSpace = Math.max(0, Math.round(Number(settings.poemSpace) || 0));
   const colsSetting = settings.cols === "auto" || Number(settings.cols) >= 2 ? settings.cols : "auto";
+  const openMode = settings.openMode === "newTab" ? "newTab" : "current";
   const pageBgLight = (settings.pageBgLight || "").trim();
   const pageBgDark = (settings.pageBgDark || "").trim();
   /* 页面底色：按解析后主题取浅色/深色各自的配置；切换主题时对应底色为空则自动选中第一个 preset */
@@ -328,6 +333,17 @@ export default function SettingsModal({ col, onClose }) {
                 </div>
               </Block>
 
+              <Block label="打开网址" hint="默认方式；按住 Ctrl/Cmd 点击（或中键点击）始终新标签页打开">
+                <div className="settings-chips">
+                  <Chip on={openMode === "current"} onClick={() => col.setSettings({ openMode: "current" })}>
+                    当前标签页
+                  </Chip>
+                  <Chip on={openMode === "newTab"} onClick={() => col.setSettings({ openMode: "newTab" })}>
+                    新标签页
+                  </Chip>
+                </div>
+              </Block>
+
               <Block label="诗词区留白" hint="加大后诗词居中，下方内容整体下移">
                 <div className="settings-chips">
                   <Chip on={poemSpace === 0} onClick={() => { col.setSettings({ poemSpace: 0 }); setPoemDraft(null); }}>自动</Chip>
@@ -516,11 +532,11 @@ export default function SettingsModal({ col, onClose }) {
 
               <div className="settings-sync-hint">所有修改自动保存到云端；同一 ID 在网页版登录即可看到同一份收藏夹</div>
 
-              <Block label="启动校验频率" hint="开新标签页时超过该间隔才向云端校验一次（改动仍实时自动保存）">
+              <Block label="启动校验频率" hint="开新标签页时超过该间隔才向云端校验一次；页面内容变化少时可拉长以复用本地缓存（改动仍实时自动保存）">
                 <div className="settings-chips">
-                  {[10, 30, 60].map((v) => (
-                    <Chip key={v} on={syncFreq === v} onClick={() => col.setSettings({ syncFreq: v })}>
-                      {v === 60 ? "1 小时" : `${v} 分钟`}
+                  {SYNC_FREQ_OPTIONS.map((o) => (
+                    <Chip key={o.value} on={syncFreq === o.value} onClick={() => col.setSettings({ syncFreq: o.value, syncFreqTouched: true })}>
+                      {o.label}
                     </Chip>
                   ))}
                 </div>

@@ -58,6 +58,7 @@ export default function App() {
       theme: "sync",
       engine: "baidu",
       cats: ["i"],
+      openMode: "current",
       ...(col.data?.settings || {}),
     }),
     [col.data]
@@ -143,6 +144,7 @@ export default function App() {
   useEffect(() => () => { if (poemTimerRef.current) clearTimeout(poemTimerRef.current); }, []);
 
   const engine = SEARCH_ENGINES[settings.engine] || SEARCH_ENGINES.baidu;
+  const openInNewTab = settings.openMode === "newTab";
   const poemQuery = poem ? [poem.title, poem.from, poem.who].filter(Boolean).join(" ") : "";
   const poemSearchHref = poemQuery ? engine.url + encodeURIComponent(poemQuery.trim()) : undefined;
   const poemAttribution = poem ? poem.displayAttribution || "" : "";
@@ -180,7 +182,12 @@ export default function App() {
                 href={poemSearchHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (openInNewTab || e.ctrlKey || e.metaKey || e.button === 1) return;
+                  e.preventDefault();
+                  openUrl(poemSearchHref, { newTab: false });
+                }}
               >
                 🔍 查出处
               </a>
@@ -203,7 +210,7 @@ export default function App() {
         <div className="pc-search-overlay" onClick={() => setSearchOpen(false)}>
           <div className="pc-toolbar" onKeyDown={(e) => { if (e.key === "Escape") setSearchOpen(false); }} onClick={(e) => e.stopPropagation()}>
             <Suspense fallback={null}>
-              <BookmarkSearch items={searchItems} engine={engine} />
+              <BookmarkSearch items={searchItems} engine={engine} openInNewTab={openInNewTab} />
             </Suspense>
           </div>
         </div>

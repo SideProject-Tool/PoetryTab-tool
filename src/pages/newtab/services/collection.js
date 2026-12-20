@@ -8,12 +8,14 @@ export const SETTINGS_DEFAULTS = {
   theme: "sync",
   engine: "baidu",
   cats: ["i"],
-  cols: "auto", // 看板列数：auto（按宽度 5/4/3/2）或 2-5；<640px 一律单列
+  cols: "auto", // 看板列数：auto（按宽度 5/4/3/2 / 窄屏单列）或固定 2-5
   hiddenCards: [],
   poemSpace: 0, // 诗词区最小高度（像素，0=自然高度）；诗词在区域内垂直居中，下方内容随之整体下移
   pageBgLight: "", // 浅色主题页面底色（#RGB/#RRGGBB，空=主题默认）
   pageBgDark: "", // 深色主题页面底色（空=主题默认）
-  syncFreq: 10, // 启动校验频率（分钟）：开新标签页时超过该间隔才向云端校验一次（10/30/60）
+  openMode: "current", // 点击网址的默认打开方式：current=当前标签页替换 / newTab=新标签页
+  syncFreq: 1440, // 启动校验频率（分钟）：默认 1 天，页面内容稳定时尽量复用本地缓存
+  syncFreqTouched: false, // 升级后是否手动选过启动校验频率（用于保留用户选择；旧版 10/30/60 值一次性迁移）
 };
 
 function uid(prefix) {
@@ -32,6 +34,21 @@ export function safeUrl(input) {
   } catch {
     return null;
   }
+}
+
+/** 本机/内网主机：Worker（公网）无法访问，应直接由浏览器取图标 */
+export function isPrivateHost(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return false;
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return true;
+  if (!h.includes(".") && !h.includes(":")) return true; // 单标签主机名通常是内网地址
+  if (/^(127|10|192\.168|169\.254)\./.test(h)) return true;
+  const m172 = /^172\.(\d+)\./.exec(h);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  const m100 = /^100\.(\d+)\./.exec(h);
+  if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true;
+  if (h.includes(":") && (h === "::1" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd"))) return true;
+  return false;
 }
 
 function mapChildren(children, fn) {
@@ -143,6 +160,58 @@ export function moveNodesTo(data, ids, folderId) {
   if (!moved.length) return data;
   target.children = [...moved, ...target.children];
   return { ...data, folders };
+}
+
+/** 把单个条目（书签/分组）移动到目标分组的指定位置（看板磁贴跨分组拖拽用）。
+ *  index 是相对目标当前子项的顺序（含被拖项自身）；同一分组内拖拽会自动修正位移。
+ *  目标不存在或形成环时返回原引用。 */
+export function moveNode(data, id, folderId, index = 0) {
+  let removed = null;
+  let parentId = null;
+  let fromIndex = -1;
+  const cut = (list, parent) =>
+    list.reduce((acc, c, i) => {
+      if (c.id === id) {
+        removed = c;
+        parentId = parent;
+        fromIndex = i;
+        return acc;
+      }
+      acc.push(c.children ? { ...c, children: cut(c.children, c.id) } : c);
+      return acc;
+    }, []);
+  const folders = cut(data.folders || [], null);
+  if (!removed) return data;
+
+  const containsTarget = (n) => n.id === folderId || (n.children || []).some(containsTarget);
+  if (containsTarget(removed)) return data; // 不能把分组拖进自身/后代
+
+  let target = null;
+  const find = (list) => {
+    for (const n of list) {
+      if (n.id === folderId) { target = n; return true; }
+      if (n.children && find(n.children)) return true;
+    }
+    return false;
+  };
+  find(folders);
+  if (!target) return data;
+
+  const kids = [...(target.children || [])];
+  let at = Number.isFinite(index) ? index : 0;
+  // 同一分组内后移：被拖项已从 kids 移除，原插入位要减 1（先修正再钳位）
+  if (parentId === folderId && fromIndex < at) at -= 1;
+  at = Math.max(0, Math.min(at, kids.length));
+  if (parentId === folderId && at === fromIndex) return data;
+  kids.splice(at, 0, removed);
+
+  const place = (list) =>
+    list.map((n) => {
+      if (n.id === folderId) return { ...n, children: kids };
+      if (n.children) return { ...n, children: place(n.children) };
+      return n;
+    });
+  return { ...data, folders: place(folders) };
 }
 
 /** 展平为搜索用列表：[{item, path}] */

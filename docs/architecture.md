@@ -35,15 +35,15 @@ src/pages/newtab/
   App.jsx                 页面组装：诗词区 → 搜索 → 看板 → 设置 → 撤销 toast（含渲染异常 ErrorBoundary 与同步状态徽标）
   grid.js                 列数常量与自适应函数（<640 单列）
   components/
-    BookmarkBoard.jsx     看板编排：列容器、自研指针拖拽、FAB、弹窗调度
+    BookmarkBoard.jsx     看板编排：列容器、自研指针拖拽（卡片排序 + 磁贴跨分组）、FAB、弹窗调度
     BookmarkSearch.jsx    搜索（拼音索引按需加载 pinyin-pro；组件本身也按需懒加载）
     SettingsPanel.jsx     设置入口（齿轮按钮常驻主包；点开才懒加载弹窗主体）
     SettingsModal.jsx     设置弹窗主体（外观 / 云同步 / 导入与备份 / 词库管理 四 tab；懒加载 chunk）
     PoemLibManager.jsx    词库管理面板（分类切换 + 表格增删改 + 搜索分页；内置删=隐藏可恢复、改=覆盖）
     board/
       layoutEngine.js     布局纯函数：v2 列式归一、v1→v2 迁移、槽位↔显示列换算
-      widgets.jsx         卡片部件（memo 化）：分组卡 / iframe 卡（⋯ 菜单、懒挂载）/ 待办清单卡（勾选沉底、行内编辑、卡内把手拖拽）/ 浏览历史卡（仅扩展版，本机 chrome.history 实时查询）
-      ManageSheet.jsx     卡片管理工作台：左树右列表（收录 / 批量 / 搜索 / 上下移按钮排序 / 批量移动 / 自动取名）
+      widgets.jsx         卡片部件（memo 化）：分组卡（子分组标签直接拖拽排序、已保存图标圆角展示）/ iframe 卡（⋯ 菜单、懒挂载、标题栏悬停浮现）/ 待办清单卡（勾选沉底、行内编辑、卡内把手拖拽）/ 浏览历史卡（仅扩展版，本机 chrome.history 实时查询）
+      ManageSheet.jsx     卡片管理工作台：左树右列表（收录 / 批量 / 搜索 / 上下移按钮排序 / 批量移动 / 自动取名 / 手动上传、清除、重新抓取与按分组刷新图标）
       FolderBrowser.jsx   子分组浏览浮层（面包屑 + 磁贴）
       Popover.jsx         锚点定位浮层（⋯ 菜单等，portal 渲染、防裁剪防遮挡；实测内容尺寸定位与翻转，不用估算高度）
       GateScreen.jsx      登录门
@@ -71,8 +71,10 @@ worker/src/worker.js       同步 API 全部实现（部署源）
 
 - dnd-kit 的落点检测依赖 IntersectionObserver 测量可放置矩形；且带来额外包体
 - 自研方案：悬停列 = x 落入的等宽区间；插入位 = 指针越过各卡中点。纯几何、零依赖、全平台一致
-- 容器宽度监听为 ResizeObserver + window resize 双监听（各一行）；拖拽直接写样式、不走 rAF——实现更少且足够流畅，拖拽更新有相等性守卫，不会渲染风暴
-- 待办清单卡的**卡内条目拖拽**沿用同一思路（把手 setPointerCapture + 行中点判定 + 本地让位序渲染，松手一次落库），与看板拖拽天然隔离——看板拖拽只认 `.board-widget-header`，卡内拖拽只从条目把手发起
+- 容器宽度监听只用 ResizeObserver，且仅在自动列数档位（5/4/3/2/单列）变化时更新状态；拖拽直接写样式、不走 rAF——实现更少且足够流畅，拖拽更新有相等性守卫，不会渲染风暴
+- 待办清单卡的**卡内条目拖拽**沿用同一思路（把手 setPointerCapture + 行中点判定 + 本地让位序渲染，松手一次落库），与看板拖拽天然隔离——卡片排序只认 `.board-widget-header`，磁贴拖拽只从 `.bt` 发起，卡内拖拽只从条目把手发起
+- 磁贴跨分组拖拽复用同一套几何判点：目标 = 指针下的分组卡（data-drop-folder 标明当前可见子分组），插入位 = 目标磁贴网格的行列中点；浮层用 DOM 克隆跟手，不触发 React 重渲染；松手后经 `moveNode` 一次落到目标分组指定位置
+- 子分组标签排序在同一组件内完成：本地预览顺序 + 松手一次 `reorderNode` 落库
 
 ### 3. 同步：整份覆盖 + 强制仲裁，而非合并
 
@@ -87,7 +89,9 @@ worker/src/worker.js       同步 API 全部实现（部署源）
 ### 5. 代理而非直连：favicon / title
 
 - 浏览器跨域读不了第三方页面标题/图标（CORS）；国内直连 Google/DDG 图标服务不可靠
-- Worker 统一代理 + R2 缓存 30 天 + 限流；浏览器 HTTP 缓存（命中 30 天 / 404 负缓存 1 天）让重复打开零请求，双端行为一致
+- 页面打开不再自动请求图标；仅管理工作台手动刷新时按需调用 Worker（公共站）或浏览器直连（内网/其他兜底），成功后将图标裁边压缩为 96×96 PNG 存入书签 `favicon`（`faviconSource` 记录 manual/fetch），后续直接展示已保存图标，不再产生图标网络请求；手动上传图标同样走本地压缩
+- Worker 统一代理 + R2 缓存 30 天 + 限流；回源并发请求站点 `/favicon.ico`、Google s2(128)、DuckDuckGo，先到可用图片者胜；都失败再抓书签目标页面 `<link rel="icon">` / apple-touch-icon（含 `data:image` 内联图标，按页面路径区分同域多应用，页面解析超时 4s）兜底；主力图标最大边 <64px（如仅 16/32px 的 favicon.ico）时，再读页面声明尝试升级为 SVG / 大图；使用浏览器 UA，并按文件头识别图片（容忍站点 MIME 标错）；本机/内网主机跳过 Worker，由浏览器直连 `/favicon.ico`、`/favicon.svg`、`/apple-touch-icon.png` 兜底；v7 R2 前缀与客户端 `v=7` 参数用于丢弃此前的慢/错/模糊缓存
+- 手动触发优先复用 R2 缓存：批量「刷新本组图标」与无图标状态下的单站抓取不传 `refresh`；单站对已有图标点刷新时才传 `refresh=1` 强制回源，减少日常刷新对服务器的压力；成功后直接覆盖书签里保存的图标；图片无法转成 data URL 时（如本地站点跨域限制）退而保存可显示的直连 URL
 
 ### 6. 请求超时与登录重试：手动 AbortController + 换挑战重试
 
@@ -113,12 +117,16 @@ worker/src/worker.js       同步 API 全部实现（部署源）
 | 词库修改=隐藏+覆盖（不动内置语料） | poemLib（collection.js） | 内置语料包升级不丢用户修改；rev 单调递增驱动轮播重洗，免全量比对 |
 | 低频界面懒加载（设置弹窗/搜索浮层/管理工作台/子分组浏览） | React.lazy 拆 chunk | 主包瘦身约三成，新标签页首帧更快；点开对应功能才有一次性加载 |
 | iframe 挂载即 preconnect | IframeWidget | 滚入视口前完成 DNS/TLS 握手，iframe 加载体感更快 |
-| 启动校验频率可配置 | settings.syncFreq | 请求量与跨设备新鲜度自选平衡（10/30/60 分钟）；数据安全始终由 409 仲裁兜底 |
+| 启动校验频率可配置 | settings.syncFreq | 请求量与跨设备新鲜度自选平衡（默认 1 天；10 分钟 / 30 分钟 / 1 小时 / 6 小时 / 1 天）；数据安全始终由 409 仲裁兜底 |
+| 304 也刷新 `fetchedAt` | useCollection | 确认云端未变化后更新缓存新鲜度，后续新标签页在同一频率内直接复用缓存、不再重复请求 |
+| 自动列数仅在档位变化时更新 | BookmarkBoard / grid.js | 窗口同档位缩放不触发看板重渲染 |
+| 磁贴列数随看板列数映射 + 容器查询缩放 | App.css | 分组卡内行数按 5→3 / 4→4 / 3→6 / 2→8 映射，窄卡片内自动缩小间距与图标 |
+| 磁贴拖拽浮层零重渲染 | BookmarkBoard | 拖动中只直接改 DOM transform，仅目标分组变化时更新一次高亮 |
 
 ## 五、Worker 与存储
 
 - Worker 名 `proton-collect-sync`，自定义域 sync.pathmemos.com（`wrangler.toml` 保存在部署机上、不入本仓库，兼容日期等以服务器配置为准）
-- R2 键布局：`pt/accounts/<uid>.json`（账号）、`pt/data/<uid>.json`（最新数据）、`pt/favicons/<domain>.bin`、`pt/titles/<hash>.json`
+- R2 键布局：`pt/accounts/<uid>.json`（账号）、`pt/data/<uid>.json`（最新数据）、`pt/favicons/v7/<domain>[@<path-hash>].bin`、`pt/titles/<hash>.json`
 - 绑定：`BUCKET`(R2)、`ASSETS`(静态资产，**必须显式 binding 且 run_worker_first=true**——缺省不注入 env.ASSETS、资产直出绕过 Worker，详见 AGENTS 部署节)、`SYNC_TOKEN`(云端 secret，会话/挑战签名)
 - 静态资产：Worker 托管 dist-web；`/assets/*` 一年 immutable，HTML no-store
 - 本地全量自测：`node scripts/test-worker.mjs`（内存 R2 模拟）；线上冒烟：`node scripts/test-auth.mjs`

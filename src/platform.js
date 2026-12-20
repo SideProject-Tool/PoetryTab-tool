@@ -6,11 +6,12 @@
 export const IS_EXT =
   typeof globalThis.chrome !== "undefined" && !!globalThis.chrome.runtime?.id;
 
-/** 打开书签：插件始终新开前台标签页；网页 newTab=true（默认）新窗口打开以保留当前页，false 时当前页跳转 */
+/** 打开网址：newTab=true 新开前台标签页，false 在当前标签页替换（扩展/网页一致；默认新开） */
 export function openUrl(url, { newTab = true } = {}) {
   if (!url) return;
   if (IS_EXT) {
-    globalThis.chrome.tabs.create({ url, active: true });
+    if (newTab) globalThis.chrome.tabs.create({ url, active: true });
+    else window.location.href = url;
   } else if (newTab) {
     window.open(url, "_blank", "noopener");
   } else {

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { IoCloseOutline as CloseIcon } from "react-icons/io5";
 import { TileGrid } from "./widgets";
 
-export default function FolderBrowser({ folderId, data, onClose }) {
+export default function FolderBrowser({ folderId, data, onClose, openInNewTab }) {
   const [pathIds, setPathIds] = useState([folderId]);
 
   const nodeAt = (ids) => {
@@ -51,6 +51,7 @@ export default function FolderBrowser({ folderId, data, onClose }) {
             <TileGrid
               items={current.children || []}
               onOpenFolder={(sub) => setPathIds(pathIds.concat(sub.id))}
+              openInNewTab={openInNewTab}
             />
           ) : (
             <div className="bt-empty">空文件夹</div>

@@ -5,6 +5,7 @@ import {
   updateItem,
   removeItem,
   moveNodesTo as moveToFolderSvc,
+  moveNode as moveNodeSvc,
   reorderItem,
   genId,
   SETTINGS_DEFAULTS,
@@ -39,7 +40,7 @@ import { countLinks, mergeImportedTree } from "../services/bookmarks";
  *   快层  书签/分组/小部件/待办增删改、设置等 → 静止 3s 落库，持续编辑最长 30s 强制一次
  *   慢层  待办勾选、布局拖拽、卡片显隐等「最终一致即可」的改动 → 5 分钟兜底；任何快层修改捎带
  *   兜底  关页/切走立即上传（keepalive）；失败 30s 重试；「上传到云端」手动立即落库
- *   拉取  打开新标签页时若缓存 10 分钟内有活动（fetchedAt）则跳过启动校验，
+ *   拉取  打开新标签页时若缓存在启动校验频率内有过活动（fetchedAt）则跳过启动校验，
  *         云端若已被推进由首次保存的 409 仲裁兜底，不会静默覆盖
  *
  * 状态机 status：
@@ -141,7 +142,7 @@ function readCache(uid) {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!parsed || parsed.uid !== uid || !parsed.data || !Array.isArray(parsed.data.folders)) return null;
-    // fetchedAt = 缓存最近一次写入时刻（读云/编辑/广播采纳都会刷新）；旧缓存缺省 0 = 视为过期，照常启动校验
+    // fetchedAt = 缓存最近一次写入/校验时刻（读云、304 校验、编辑、广播采纳都会刷新）；旧缓存缺省 0 = 视为过期，照常启动校验
     return { savedAt: parsed.savedAt || "", dirty: !!parsed.dirty, data: ensureShape(parsed.data), fetchedAt: parsed.fetchedAt || 0 };
   } catch {
     return null;
@@ -184,6 +185,9 @@ function ensureShape(d) {
   if (!Array.isArray(settings.cats)) settings.cats = [...SETTINGS_DEFAULTS.cats];
   if (!Array.isArray(settings.hiddenCards)) settings.hiddenCards = [];
   if (!settings.pageBgLight && settings.pageBg) settings.pageBgLight = settings.pageBg; // 旧字段迁移
+  if (settings.openMode !== "newTab" && settings.openMode !== "current") settings.openMode = "current";
+  /* 旧版 10/30/60 分钟值一次性迁到新的 1 天默认，避免反复启动校验；升级后手动选择会写 syncFreqTouched 保留 */
+  if (!settings.syncFreqTouched && Number(settings.syncFreq) < 360) settings.syncFreq = SETTINGS_DEFAULTS.syncFreq;
   const { quickSites: _legacy, ...rest } = d;
   return {
     ...rest,
@@ -376,19 +380,20 @@ export function useCollection() {
     return () => ch.close();
   }, []);
 
-  /* 启动恢复：持会话则带 If-None-Match 条件拉取（命中 304 直接用本地缓存，开标签页零流量） */
+  /* 启动恢复：持会话则带 If-None-Match 条件拉取（缓存新鲜则跳过请求，命中 304 刷新缓存并直接用本地数据） */
   useEffect(() => {
     if (!sessionRef.current) return;
     let alive = true;
     (async () => {
       const cached = cachedBoot.current;
-      /* 启动新鲜窗（settings.syncFreq，默认 10 分钟）：缓存近期有过活动（读云/编辑/广播采纳）则信任本地、
+      /* 启动新鲜窗（settings.syncFreq，默认 1 天）：缓存近期有过活动（读云/304 校验/编辑/广播采纳）则信任本地、
          跳过启动校验省请求。云端若已被其他设备推进，首次保存携旧版本号会 409 → 强制仲裁兜底，不存在静默覆盖 */
-      const freshMs = Math.max(1, Math.min(1440, Number(cached?.data?.settings?.syncFreq) || 10)) * 60000;
+      const freshMs = Math.max(1, Math.min(1440, Number(cached?.data?.settings?.syncFreq) || 1440)) * 60000;
       if (cached && Date.now() - (cached.fetchedAt || 0) < freshMs) {
         dirtyRef.current = !!cached.dirty;
         baseSavedAtRef.current = cached.savedAt || "";
         setSavedAt(cached.savedAt || "");
+        if (cached.dirty && cached.data) enqueueSave(cached.data);
         setStatus("ready");
         return;
       }
@@ -401,6 +406,9 @@ export function useCollection() {
           setData(cached.data);
           baseSavedAtRef.current = cached.savedAt;
           setSavedAt(cached.savedAt);
+          // 304 也刷新 fetchedAt：否则每次新开标签页都会重新请求校验（即使刚确认过未变化）
+          writeCache(uidRef.current, cached.data, cached.savedAt, cached.dirty);
+          if (cached.dirty) enqueueSave(cached.data);
         }
         setStatus("ready");
         return;
@@ -769,6 +777,8 @@ export function useCollection() {
   const reorderNode = useCallback((id, newIndex) => mutate((d) => reorderItem(d, id, newIndex)), [mutate]);
   /** 批量移动条目到目标分组/子分组（跨层级、防成环） */
   const moveNodesTo = useCallback((ids, folderId) => mutate((d) => moveToFolderSvc(d, ids, folderId)), [mutate]);
+  /** 单条移动并插到目标分组指定位置（看板磁贴拖拽） */
+  const moveNode = useCallback((id, folderId, index) => mutate((d) => moveNodeSvc(d, id, folderId, index)), [mutate]);
   const addIframe = useCallback((widget) => mutate((d) => ({ ...d, iframeWidgets: [...(d.iframeWidgets || []), { id: genId("iw"), ...widget }] })), [mutate]);
   const removeIframe = useCallback((id) => removeWithUndo("已删除小部件", () => mutate((d) => ({ ...d, iframeWidgets: (d.iframeWidgets || []).filter((w) => w.id !== id) }))), [mutate, removeWithUndo]);
   const updateIframe = useCallback((id, patch) => mutate((d) => ({ ...d, iframeWidgets: (d.iframeWidgets || []).map((w) => (w.id === id ? { ...w, ...patch } : w)) })), [mutate]);
@@ -794,7 +804,7 @@ export function useCollection() {
     uid, hasUid, data, status, error, saveState, savedAt, oversize,
     login, register, reload, saveNow, logout,
     replaceAll, importBookmarks,
-    addItem, addItems, addFolder, renameNode, updateNode, removeNode, reorderNode, moveNodesTo,
+    addItem, addItems, addFolder, renameNode, updateNode, removeNode, reorderNode, moveNodesTo, moveNode,
 
     addIframe, removeIframe, updateIframe,
     addTodo, removeTodo, updateTodo,
