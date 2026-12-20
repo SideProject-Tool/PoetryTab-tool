@@ -9,10 +9,12 @@ export const SETTINGS_DEFAULTS = {
   engine: "baidu",
   cats: ["i"],
   cols: "auto", // 看板列数：auto（按宽度 5/4/3/2 / 窄屏单列）或固定 2-5
+  iconSize: "medium", // 磁贴图标大小档位：small/medium/large/xlarge
   hiddenCards: [],
   poemSpace: 0, // 诗词区最小高度（像素，0=自然高度）；诗词在区域内垂直居中，下方内容随之整体下移
   pageBgLight: "", // 浅色主题页面底色（#RGB/#RRGGBB，空=主题默认）
   pageBgDark: "", // 深色主题页面底色（空=主题默认）
+  bgImage: "", // 页面背景图片 URL（Unsplash 预设；空=仅用页面底色）
   openMode: "current", // 点击网址的默认打开方式：current=当前标签页替换 / newTab=新标签页
   syncFreq: 1440, // 启动校验频率（分钟）：默认 1 天，页面内容稳定时尽量复用本地缓存
   syncFreqTouched: false, // 升级后是否手动选过启动校验频率（用于保留用户选择；旧版 10/30/60 值一次性迁移）

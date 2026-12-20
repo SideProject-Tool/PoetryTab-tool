@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { CLOUD_SYNC } from "../services/constants";
+import { CLOUD_SYNC, ICON_SIZE_OPTIONS, BACKGROUND_IMAGES, TODO_TONES } from "../services/constants";
 import {
   addChildToFolder,
   updateItem,
@@ -186,6 +186,8 @@ function ensureShape(d) {
   if (!Array.isArray(settings.hiddenCards)) settings.hiddenCards = [];
   if (!settings.pageBgLight && settings.pageBg) settings.pageBgLight = settings.pageBg; // 旧字段迁移
   if (settings.openMode !== "newTab" && settings.openMode !== "current") settings.openMode = "current";
+  if (!ICON_SIZE_OPTIONS.some((o) => o.value === settings.iconSize)) settings.iconSize = SETTINGS_DEFAULTS.iconSize;
+  if (typeof settings.bgImage !== "string" || !BACKGROUND_IMAGES.some((b) => b.url === settings.bgImage)) settings.bgImage = "";
   /* 旧版 10/30/60 分钟值一次性迁到新的 1 天默认，避免反复启动校验；升级后手动选择会写 syncFreqTouched 保留 */
   if (!settings.syncFreqTouched && Number(settings.syncFreq) < 360) settings.syncFreq = SETTINGS_DEFAULTS.syncFreq;
   const { quickSites: _legacy, ...rest } = d;
@@ -194,7 +196,10 @@ function ensureShape(d) {
     v: d.v || 1,
     folders,
     iframeWidgets: normList(d.iframeWidgets),
-    todoWidgets: normList(d.todoWidgets),
+    todoWidgets: normList(d.todoWidgets).map((w) => ({
+      ...w,
+      tone: TODO_TONES.some((t) => t.value === w.tone) ? w.tone : "paper",
+    })),
     historyWidgets: normList(d.historyWidgets),
     poemLib: normalizePoemLib(d.poemLib),
     layout: d.layout ?? { v: 2, cols: [[], [], [], [], []] },
@@ -782,7 +787,7 @@ export function useCollection() {
   const addIframe = useCallback((widget) => mutate((d) => ({ ...d, iframeWidgets: [...(d.iframeWidgets || []), { id: genId("iw"), ...widget }] })), [mutate]);
   const removeIframe = useCallback((id) => removeWithUndo("已删除小部件", () => mutate((d) => ({ ...d, iframeWidgets: (d.iframeWidgets || []).filter((w) => w.id !== id) }))), [mutate, removeWithUndo]);
   const updateIframe = useCallback((id, patch) => mutate((d) => ({ ...d, iframeWidgets: (d.iframeWidgets || []).map((w) => (w.id === id ? { ...w, ...patch } : w)) })), [mutate]);
-  const addTodo = useCallback((widget) => mutate((d) => ({ ...d, todoWidgets: [...(d.todoWidgets || []), { id: genId("td"), items: [], ...widget }] })), [mutate]);
+  const addTodo = useCallback((widget) => mutate((d) => ({ ...d, todoWidgets: [...(d.todoWidgets || []), { id: genId("td"), items: [], tone: "paper", ...widget }] })), [mutate]);
   const removeTodo = useCallback((id) => removeWithUndo("已删除待办清单", () => mutate((d) => ({ ...d, todoWidgets: (d.todoWidgets || []).filter((w) => w.id !== id) }))), [mutate, removeWithUndo]);
   /** opts.lazy：勾选切换等最终一致改动走慢通道（增删/改文字不传，保持快层） */
   const updateTodo = useCallback((id, patch, opts) => mutate((d) => ({ ...d, todoWidgets: (d.todoWidgets || []).map((w) => (w.id === id ? { ...w, ...patch } : w)) }), opts), [mutate]);

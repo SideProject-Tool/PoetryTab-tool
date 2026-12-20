@@ -20,6 +20,7 @@ import {
 import { openUrl, openHistoryPage, IS_EXT, getHistory } from "../../../../platform";
 import Popover from "./Popover";
 import { safeUrl, genId } from "../../services/collection";
+import { TODO_TONES } from "../../services/constants";
 
 const PALETTE = [
   "#c96f5e", "#7b9e56", "#5e89c9", "#b0785e", "#8a6fc9", "#c95e8a", "#5eb0a5", "#c9a35e",
@@ -167,8 +168,8 @@ const GroupWidgetBase = ({ folder, onOpenFolder, onManage, onReorderNode, openIn
     setTabDragId(null);
   };
   const onTabPointerDown = (e, sub) => {
-    if (e.button > 0 || e.pointerType === "touch") return;
     e.stopPropagation();
+    if (e.button > 0 || e.pointerType === "touch") return;
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* 合成指针无 capture */ }
     tabDragRef.current = {
       id: sub.id,
@@ -226,8 +227,34 @@ const GroupWidgetBase = ({ folder, onOpenFolder, onManage, onReorderNode, openIn
 
   return (
     <div className="board-widget board-widget-group">
-      <div className="board-widget-header" title="按住拖动排序" ref={dragHandle?.ref} {...(dragHandle?.props || {})}>
+      <div className={`board-widget-header${subs.length ? " has-tabs" : ""}`} title="按住拖动排序" ref={dragHandle?.ref} {...(dragHandle?.props || {})}>
         <h3 className="board-widget-title">{folder.title || "未命名"}</h3>
+        {subs.length > 0 && (
+          <div className="board-widget-head-tabs" ref={tabsRef}>
+            {shownSubs.map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                data-sub-id={sub.id}
+                title="拖动调整子分组顺序"
+                className={`board-widget-tab ${activeSub === sub.id ? "active" : ""}${tabDragId === sub.id ? " dragging" : ""}`}
+                onPointerDown={(e) => onTabPointerDown(e, sub)}
+                onPointerMove={onTabPointerMove}
+                onPointerUp={onTabPointerUp}
+                onPointerCancel={cancelTabDrag}
+                onClick={() => {
+                  if (suppressTabClickRef.current) {
+                    suppressTabClickRef.current = false;
+                    return;
+                  }
+                  setActive(sub.id);
+                }}
+              >
+                {sub.title || "未命名"}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="board-widget-actions">
           <span className="board-widget-count">{folder.children.length} 项</span>
           <button
@@ -241,32 +268,6 @@ const GroupWidgetBase = ({ folder, onOpenFolder, onManage, onReorderNode, openIn
           </button>
         </div>
       </div>
-      {subs.length > 0 && (
-        <div className="board-widget-tabs" ref={tabsRef}>
-          {shownSubs.map((sub) => (
-            <button
-              key={sub.id}
-              type="button"
-              data-sub-id={sub.id}
-              title="拖动调整子分组顺序"
-              className={`board-widget-tab ${activeSub === sub.id ? "active" : ""}${tabDragId === sub.id ? " dragging" : ""}`}
-              onPointerDown={(e) => onTabPointerDown(e, sub)}
-              onPointerMove={onTabPointerMove}
-              onPointerUp={onTabPointerUp}
-              onPointerCancel={cancelTabDrag}
-              onClick={() => {
-                if (suppressTabClickRef.current) {
-                  suppressTabClickRef.current = false;
-                  return;
-                }
-                setActive(sub.id);
-              }}
-            >
-              {sub.title || "未命名"}
-            </button>
-          ))}
-        </div>
-      )}
       <div className="board-widget-body" data-drop-folder={activeSub || folder.id}>
         <TileGrid items={items} onOpenFolder={onOpenFolder} openInNewTab={openInNewTab} />
         {items.length === 0 && <div className="bt-empty">这个分组还没有书签</div>}
@@ -483,26 +484,24 @@ const IframeWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
   );
 }
 
-/** 待办清单卡片：底部输入添加、勾选沉底、双击行内编辑、把手卡内拖拽（仅未完成区）。
- *  显示顺序 = 未完成（存储序）→ 已完成（存储序）；落库时把存储顺序规范为同样的两段式 */
+/** 待办清单卡片：未做 / 已做双页签、悬停 + 弹窗新增、每卡底色预设、双击行内编辑、把手卡内拖拽。
+ *  无卡片标题；显示按页签分流，落库时把存储顺序规范为未完成段 + 已完成段 */
 const TodoWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
   const [menu, setMenu] = useState(null); // {anchor} ⋯ 菜单（Popover 到 body，脱离卡片裁剪）
-  const [draft, setDraft] = useState(""); // 底部添加输入（本地态，提交才落库）
+  const [addAnchor, setAddAnchor] = useState(null); // {anchor} 右上角 + 的输入浮层
+  const [addText, setAddText] = useState(""); // 新增输入（本地态，提交才落库）
+  const [tab, setTab] = useState("todo"); // todo=待做 / done=已完成
   const [editId, setEditId] = useState(null); // 行内编辑中的条目 id
   const [editText, setEditText] = useState("");
   const [dragState, setDragState] = useState(null); // {id, idx} 卡内拖拽实时让位（idx = 未完成区内目标位）
-  const [renaming, setRenaming] = useState(false); // 标题行内编辑中
   const listRef = useRef(null);
   const dragRef = useRef(null); // {id, fromIdx, curIdx, listEl}
-
-  const commitTitle = (t) => {
-    setRenaming(false);
-    if (t && t !== widget.title) onUpdate(widget.id, { title: t }); // 空文本视为取消（保住默认名）
-  };
 
   const items = Array.isArray(widget.items) ? widget.items : [];
   const undone = items.filter((it) => !it.done);
   const done = items.filter((it) => it.done);
+  const tone = TODO_TONES.find((t) => t.value === widget.tone) || TODO_TONES[0];
+  const toneStyle = { "--pt-card-bg": tone.bg, "--color-base-200": tone.soft, "--color-base-300": tone.edge };
   /* 拖拽中按本地让位序渲染未完成组，否则按存储序 */
   const undoneView = (() => {
     if (!dragState) return undone;
@@ -511,12 +510,32 @@ const TodoWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
     if (!dragged) return undone;
     return [...rest.slice(0, dragState.idx), dragged, ...rest.slice(dragState.idx)];
   })();
+  const tabRows = tab === "done" ? done : undoneView;
 
   const add = () => {
-    const text = draft.trim();
+    const text = addText.trim();
     if (!text) return;
     onUpdate(widget.id, { items: [...items, { id: genId("ti"), text, done: false, createdAt: Date.now() }] });
-    setDraft("");
+    setAddText("");
+    setAddAnchor(null);
+    setTab("todo"); // 新条目一定进入待做页签
+  };
+  const closeAdd = () => {
+    setAddAnchor(null);
+    setAddText("");
+  };
+  const openAdd = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenu(null);
+    setAddAnchor({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+  };
+  const selectTab = (next) => {
+    if (next === tab) return;
+    dragRef.current = null;
+    setDragState(null);
+    setTab(next);
   };
   const toggle = (id) => onUpdate(widget.id, { items: items.map((it) => (it.id === id ? { ...it, done: !it.done } : it)) }, { lazy: true }); // 勾选走慢通道：5 分钟兜底/捎带/关页落库
   const removeItem = (id) => onUpdate(widget.id, { items: items.filter((it) => it.id !== id) });
@@ -619,16 +638,31 @@ const TodoWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
     </div>
   );
 
+  const showActions = Boolean(menu || addAnchor);
+  const emptyText = items.length === 0
+    ? "还没有待办，点右上角 + 添加"
+    : tab === "done"
+      ? "还没有已做的事项"
+      : "没有未做的事项";
+
   return (
-    <div className={`board-widget board-widget-todo${menu || renaming ? " chrome-pinned" : ""}`}>
-      <div className="board-widget-header" title="按住拖动排序" ref={dragHandle?.ref} {...(dragHandle?.props || {})}>
-        {renaming ? (
-          <TitleEdit initial={widget.title || ""} onCommit={commitTitle} onCancel={() => setRenaming(false)} />
-        ) : (
-          <h3 className="board-widget-title" title="按住拖动排序 · 双击重命名" onDoubleClick={() => setRenaming(true)}>{widget.title || "待办清单"}</h3>
-        )}
+    <div
+      className={`board-widget board-widget-todo${showActions ? " chrome-pinned" : ""}`}
+      style={toneStyle}
+      data-tone={tone.value}
+    >
+      <div className="board-widget-header" title="按住空白处拖动排序" ref={dragHandle?.ref} {...(dragHandle?.props || {})}>
         <div className="board-widget-actions">
-          <span className="board-widget-count">{done.length}/{items.length}</span>
+          <button
+            type="button"
+            className="board-widget-action"
+            title="添加待办"
+            aria-label="添加待办"
+            onPointerDown={(e) => e.stopPropagation()} // 与看板拖拽状态机隔离
+            onClick={openAdd}
+          >
+            <AddIcon className="w-4 h-4" />
+          </button>
           <div className="widget-menu-anchor">
             <button
               type="button"
@@ -637,6 +671,7 @@ const TodoWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
               onPointerDown={(e) => e.stopPropagation()} // ⋯ 与拖拽状态机隔离
               onClick={(e) => {
                 e.stopPropagation();
+                setAddAnchor(null);
                 const r = e.currentTarget.getBoundingClientRect();
                 setMenu(menu ? null : { anchor: { top: r.top, bottom: r.bottom, left: r.left, right: r.right } });
               }}
@@ -644,11 +679,25 @@ const TodoWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
               <MoreIcon className="w-4 h-4" />
             </button>
             {menu && (
-              <Popover anchor={menu.anchor} onClose={() => setMenu(null)} minWidth={176}>
+              <Popover anchor={menu.anchor} onClose={() => setMenu(null)} minWidth={184}>
                 <div className="widget-menu">
-                  <button type="button" id="td-rename" onClick={() => { setMenu(null); setRenaming(true); }}>
-                    <RenameIcon className="w-4 h-4" /> 重命名
-                  </button>
+                  <div className="widget-menu-label">卡片底色</div>
+                  <div className="widget-menu-tones">
+                    {TODO_TONES.map((t) => (
+                      <button
+                        key={t.value}
+                        type="button"
+                        className={`widget-tone${tone.value === t.value ? " on" : ""}`}
+                        style={{ background: t.bg }}
+                        title={t.label}
+                        aria-label={t.label}
+                        aria-pressed={tone.value === t.value}
+                        onClick={() => onUpdate(widget.id, { tone: t.value })}
+                      >
+                        {tone.value === t.value && <CheckIcon className="w-3 h-3" />}
+                      </button>
+                    ))}
+                  </div>
                   <button type="button" id="td-clear-done" disabled={!done.length} onClick={() => { clearDone(); setMenu(null); }}>
                     <ClearDoneIcon className="w-4 h-4" /> 清空已完成
                   </button>
@@ -663,26 +712,58 @@ const TodoWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
         </div>
       </div>
       <div className="board-widget-body board-todo-body">
-        <div className={`board-todo-list${dragState ? " dragging" : ""}`} ref={listRef}>
-          {items.length === 0 && <div className="board-todo-empty">还没有待办，在下方输入添加</div>}
-          {undoneView.map((it, i) => renderRow(it, i, true))}
-          {done.map((it) => renderRow(it, -1, false))}
-        </div>
-        <div className="board-todo-add">
-          <input
-            className="board-todo-input"
-            type="text"
-            placeholder="添加待办，回车确认"
-            maxLength={200}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && add()}
-          />
-          <button type="button" className="board-todo-add-btn" title="添加" disabled={!draft.trim()} onClick={add}>
-            <AddIcon className="w-4 h-4" />
+        <div className="board-todo-tabs" role="tablist" aria-label="待办状态">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "todo"}
+            className={`board-todo-tab${tab === "todo" ? " active" : ""}`}
+            onClick={() => selectTab("todo")}
+          >
+            未做 <span className="board-todo-tab-count">{undone.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "done"}
+            className={`board-todo-tab${tab === "done" ? " active" : ""}`}
+            onClick={() => selectTab("done")}
+          >
+            已做 <span className="board-todo-tab-count">{done.length}</span>
           </button>
         </div>
+        <div className={`board-todo-list${dragState ? " dragging" : ""}`} ref={listRef}>
+          {tabRows.length === 0 ? (
+            <div className="board-todo-empty">{emptyText}</div>
+          ) : (
+            tabRows.map((it, i) => renderRow(it, i, tab === "todo"))
+          )}
+        </div>
       </div>
+      {addAnchor && (
+        <Popover anchor={addAnchor} onClose={closeAdd} minWidth={224}>
+          <div className="todo-add-pop">
+            <input
+              className="todo-add-input"
+              type="text"
+              placeholder="添加待办，回车确认"
+              maxLength={200}
+              autoFocus
+              value={addText}
+              onChange={(e) => setAddText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) add();
+              }}
+            />
+            <div className="todo-add-actions">
+              <span className="todo-add-hint">Enter 添加 · Esc 取消</span>
+              <button type="button" className="todo-add-submit" disabled={!addText.trim()} onClick={add}>
+                添加
+              </button>
+            </div>
+          </div>
+        </Popover>
+      )}
     </div>
   );
 }

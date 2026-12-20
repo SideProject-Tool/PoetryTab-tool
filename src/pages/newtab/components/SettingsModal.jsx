@@ -10,7 +10,7 @@ import {
   IoArrowUndoOutline as UndoIcon,
   IoCloseOutline as CloseIcon,
 } from "react-icons/io5";
-import { SEARCH_ENGINES, SYNC_FREQ_OPTIONS } from "../services/constants";
+import { SEARCH_ENGINES, SYNC_FREQ_OPTIONS, ICON_SIZE_OPTIONS, BACKGROUND_IMAGES } from "../services/constants";
 import { openUrl, getBrowserBookmarks, IS_EXT } from "../../../platform";
 import { parseNetscapeHtml } from "../services/bookmarks";
 import PoemLibManager from "./PoemLibManager";
@@ -66,6 +66,7 @@ const BG_PRESETS_DARK = [
   { hex: "#1F2430", name: "午夜蓝灰" },
 ];
 const HEX_RE = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
+const bgThumb = (url) => url.replace("w=1920", "w=480").replace("q=80", "q=60");
 
 /** 设置项块：小标签 + 控件直显（无展开态） */
 function Block({ label, hint, children }) {
@@ -115,10 +116,12 @@ export default function SettingsModal({ col, onClose }) {
     engine: "baidu",
     cats: ["i"],
     cols: "auto",
+    iconSize: "medium",
     hiddenCards: [],
     poemSpace: 0,
     pageBgLight: "",
     pageBgDark: "",
+    bgImage: "",
     openMode: "current",
     syncFreq: 1440,
     syncFreqTouched: false,
@@ -130,9 +133,11 @@ export default function SettingsModal({ col, onClose }) {
   const hiddenCards = Array.isArray(settings.hiddenCards) ? settings.hiddenCards : [];
   const poemSpace = Math.max(0, Math.round(Number(settings.poemSpace) || 0));
   const colsSetting = settings.cols === "auto" || Number(settings.cols) >= 2 ? settings.cols : "auto";
+  const iconSize = ICON_SIZE_OPTIONS.some((o) => o.value === settings.iconSize) ? settings.iconSize : "medium";
   const openMode = settings.openMode === "newTab" ? "newTab" : "current";
   const pageBgLight = (settings.pageBgLight || "").trim();
   const pageBgDark = (settings.pageBgDark || "").trim();
+  const bgImage = BACKGROUND_IMAGES.some((b) => b.url === settings.bgImage) ? settings.bgImage : "";
   /* 页面底色：按解析后主题取浅色/深色各自的配置；切换主题时对应底色为空则自动选中第一个 preset */
   const resolvedDark = settings.theme === "dark" || (settings.theme === "sync" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   const activeBg = ((resolvedDark ? settings.pageBgDark : settings.pageBgLight) || "").trim();
@@ -333,6 +338,16 @@ export default function SettingsModal({ col, onClose }) {
                 </div>
               </Block>
 
+              <Block label="图标大小" hint="书签/文件夹磁贴图标；卡片变窄时自动收窄">
+                <div className="settings-chips">
+                  {ICON_SIZE_OPTIONS.map((o) => (
+                    <Chip key={o.value} on={iconSize === o.value} onClick={() => col.setSettings({ iconSize: o.value })}>
+                      {o.label}
+                    </Chip>
+                  ))}
+                </div>
+              </Block>
+
               <Block label="打开网址" hint="默认方式；按住 Ctrl/Cmd 点击（或中键点击）始终新标签页打开">
                 <div className="settings-chips">
                   <Chip on={openMode === "current"} onClick={() => col.setSettings({ openMode: "current" })}>
@@ -388,7 +403,34 @@ export default function SettingsModal({ col, onClose }) {
                 </div>
               </Block>
 
-              <Block label="页面底色" hint={`${resolvedDark ? "深色" : "浅色"}主题专属配色，可自定义色号`}>
+              <Block label="背景图片" hint="Unsplash 背景，选中后下载并缓存在浏览器；不经过我方服务器">
+                <div className="settings-bg-grid">
+                  <button
+                    type="button"
+                    className={`settings-bg-thumb none${!bgImage ? " on" : ""}`}
+                    aria-pressed={!bgImage}
+                    onClick={() => col.setSettings({ bgImage: "" })}
+                  >
+                    无图片
+                  </button>
+                  {BACKGROUND_IMAGES.map((bg) => (
+                    <button
+                      key={bg.url}
+                      type="button"
+                      className={`settings-bg-thumb${bgImage === bg.url ? " on" : ""}`}
+                      style={{ backgroundImage: `url("${bgThumb(bg.url)}")` }}
+                      aria-label={bg.label}
+                      aria-pressed={bgImage === bg.url}
+                      title={`${bg.label}（Unsplash）`}
+                      onClick={() => col.setSettings({ bgImage: bg.url })}
+                    >
+                      <span className="settings-bg-label">{bg.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </Block>
+
+              <Block label="页面底色" hint={`${resolvedDark ? "深色" : "浅色"}主题专属配色；无背景图片时显示，有图时作为兜底`}>
                 <div className="settings-swatches">
                   {(resolvedDark ? BG_PRESETS_DARK : BG_PRESETS_LIGHT).map((p) => (
                     <button

@@ -3,9 +3,9 @@ import "./App.css";
 import BookmarkBoard from "./components/BookmarkBoard";
 import SettingsPanel from "./components/SettingsPanel";
 import { useCollection } from "./hooks/useCollection";
-import { FONTNAME_LIST, THEME_NAMES, SEARCH_ENGINES } from "./services/constants";
+import { FONTNAME_LIST, THEME_NAMES, SEARCH_ENGINES, BACKGROUND_IMAGES } from "./services/constants";
 import { useContentEngine } from "./hooks/useContentEngine";
-import { flattenForSearch, safeUrl } from "./services/collection";
+import { flattenForSearch } from "./services/collection";
 import { openUrl } from "../../platform";
 import { IoSearchOutline as SearchIcon, IoCloseOutline as CloseIcon } from "react-icons/io5";
 
@@ -50,6 +50,29 @@ class ErrorBoundary extends Component {
   }
 }
 
+const BG_CACHE_NAME = "pt-bg-images-v1";
+const BG_URL_SET = new Set(BACKGROUND_IMAGES.map((b) => b.url));
+
+/** 取背景图片的本地 Blob URL：先读 Cache Storage，未命中再从 Unsplash 下载并缓存 */
+async function cachedBackgroundUrl(url, signal) {
+  if (typeof caches === "undefined") return "";
+  try {
+    const cache = await caches.open(BG_CACHE_NAME);
+    let res = await cache.match(url);
+    if (!res) {
+      res = await fetch(url, { mode: "cors", cache: "no-store", signal });
+      if (!res.ok) return "";
+      const copy = res.clone();
+      try {
+        await cache.put(url, copy);
+      } catch { /* 缓存容量不足时仍可使用本次下载结果 */ }
+    }
+    return URL.createObjectURL(await res.blob());
+  } catch {
+    return "";
+  }
+}
+
 export default function App() {
   const col = useCollection();
 
@@ -59,6 +82,7 @@ export default function App() {
       engine: "baidu",
       cats: ["i"],
       openMode: "current",
+      iconSize: "medium",
       ...(col.data?.settings || {}),
     }),
     [col.data]
@@ -83,20 +107,65 @@ export default function App() {
     return () => mq.removeEventListener("change", fn);
   }, [settings.theme, applyTheme]);
 
-  /* 页面底色：按解析后的主题取浅色/深色各自的底色（空 = 主题默认），合法色号覆盖画布背景 */
+  /* 页面底色：按解析后的主题取浅色/深色各自的底色（空 = 主题默认）；只设颜色，避免覆盖背景图片 */
   useEffect(() => {
-    const dark = settings.theme === "dark" || (settings.theme === "sync" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-    const bg = ((dark ? settings.pageBgDark : settings.pageBgLight) || "").trim();
-    const valid = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(bg);
     const apply = () => {
-      document.documentElement.style.background = valid ? bg : "";
-      document.body.style.background = valid ? bg : "";
+      /* 跟随系统时要现算，不能复用首次渲染的主题结果 */
+      const dark = settings.theme === "dark" || (settings.theme === "sync" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      const bg = ((dark ? settings.pageBgDark : settings.pageBgLight) || "").trim();
+      const valid = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(bg);
+      document.documentElement.style.backgroundColor = valid ? bg : "";
+      document.body.style.backgroundColor = valid ? bg : "";
     };
     apply();
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
   }, [settings.theme, settings.pageBgLight, settings.pageBgDark]);
+
+  /* 背景图片：优先读浏览器 Cache Storage，未命中再从 Unsplash 下载并缓存；不使用我方服务器 */
+  useEffect(() => {
+    const imageUrl = BG_URL_SET.has(settings.bgImage) ? settings.bgImage : "";
+    const targets = [document.documentElement, document.body];
+    const clear = () => {
+      for (const el of targets) {
+        el.style.backgroundImage = "";
+        el.style.backgroundSize = "";
+        el.style.backgroundPosition = "";
+        el.style.backgroundRepeat = "";
+        el.style.backgroundAttachment = "";
+      }
+      document.documentElement.removeAttribute("data-bg-image");
+    };
+    clear();
+    if (!imageUrl) return;
+    let cancelled = false;
+    let objectUrl = "";
+    const ac = new AbortController();
+    (async () => {
+      const cached = await cachedBackgroundUrl(imageUrl, ac.signal);
+      if (cancelled || ac.signal.aborted) {
+        if (cached) URL.revokeObjectURL(cached);
+        return;
+      }
+      objectUrl = cached;
+      const src = cached || imageUrl;
+      for (const el of targets) {
+        el.style.backgroundImage = `linear-gradient(var(--pt-bg-veil), var(--pt-bg-veil)), url("${src}")`;
+        el.style.backgroundSize = "cover";
+        el.style.backgroundPosition = "center";
+        el.style.backgroundRepeat = "no-repeat";
+        el.style.backgroundAttachment = "fixed";
+      }
+      document.documentElement.setAttribute("data-bg-image", "1");
+    })();
+    return () => {
+      cancelled = true;
+      ac.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      clear();
+    };
+  }, [settings.bgImage]);
 
   useEffect(() => {
     document.title = "Poetry-Tab";

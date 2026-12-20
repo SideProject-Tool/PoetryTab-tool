@@ -132,7 +132,7 @@ PUT 必须携带客户端所知的版本（`X-Base-SavedAt`）；服务端用 **
 
 - `Folder = { id: "f_*", title, children: (Bookmark|Folder)[] }`；`Bookmark = { id: "b_*", title, url, favicon?, faviconSource?, dateAdded }`。`favicon?` 为已保存图标（通常为 96×96 PNG data URL，浏览器直连兜底时可为外部 URL）；`faviconSource?` 为 `manual`（手动上传）或 `fetch`（手动抓取）。页面打开时不再自动抓取图标，缺省显示字母磁贴；管理工作台刷新成功后写入并随账号同步。旧数据中的 `faviconRev?` 保留但不再用于展示
 - `Widget = { id: "iw_*", title, url, h? }`；`h` = 卡片高度像素（缺省 420，可调 200-2000）
-- `TodoWidget = { id: "td_*", title, items: TodoItem[] }`；`TodoItem = { id: "ti_*", text, done, createdAt }`。条目**存储顺序**与显示无关：显示时未完成在前、已完成在后（各自保持存储序，即「完成沉底」）；卡内拖拽排序只重排未完成组
+- `TodoWidget = { id: "td_*", tone?, items: TodoItem[] }`；`TodoItem = { id: "ti_*", text, done, createdAt }`。旧数据的 `title` 保留但界面不再展示/不提供改名。`tone` 为卡片底色预设（`paper`/`apricot`/`mist`/`mint`/`lilac`/`rose`，缺省或非法回退 `paper`）；条目的未完成 / 已完成各自保持存储序，页签分别展示；卡内拖拽排序只重排未完成组
 - `HistoryWidget = { id: "wh_*", title, h? }`；`h` = 卡片高度像素（缺省内容自适应、列表 420px 内滚，可设 200-2000，设定后列表填满剩余空间）。**仅卡片实例入云**：历史记录经 `chrome.history` 在本机实时读取展示（扩展版），任何浏览记录都不写入云端 data
 - 结构上 Folder 可嵌套任意层（书签导入可产生任意深度）；UI 只创建/展示「分组 + 一级子分组」两级，更深层经浏览浮层只读查看
 
@@ -154,9 +154,11 @@ PUT 必须携带客户端所知的版本（`X-Base-SavedAt`）；服务端用 **
 | `engine` | `"baidu"` | `baidu` / `google` / `bing` / `duckduckgo`（决定诗词「查出处」跳转目标） |
 | `cats` | `["i"]` | 12 类 key：`a`动画 `b`漫画 `c`游戏 `d`文学 `e`原创 `f`网络 `g`其他 `h`影视 `i`诗词 `j`网易云 `k`哲学 `l`抖机灵；至少保留 1 个 |
 | `cols` | `"auto"` | `auto`（≥1200→5 / ≥980→4 / ≥760→3 / ≥640→2 / <640→1 列）或固定 `2-5`；<640px 恒单列 |
+| `iconSize` | `"medium"` | 分组磁贴图标大小：`small`（小）/ `medium`（中）/ `large`（大）/ `xlarge`（特大）；卡片变窄时自动收窄 |
 | `openMode` | `"current"` | 点击网址默认打开方式：`current`=当前标签页替换 / `newTab`=新标签页（Ctrl/⌘+点击、中键、Ctrl/⌘+Enter 始终强制新标签页） |
 | `poemSpace` | `0` | 0-600（px，0 = 自然高度，诗词区内垂直居中） |
 | `pageBgLight` / `pageBgDark` | `""` | `#RGB`/`#RRGGBB`（空 = 主题默认；浅色/深色主题各自独立配色） |
+| `bgImage` | `""` | 背景图片 URL（仅允许背景预设列表中的 Unsplash URL；空 = 只用页面底色。图片本身由浏览器下载并缓存，不同步到云端） |
 | `hiddenCards` | `[]` | 隐藏的卡片 id（`"f:xxx"` / `"w:xxx"` / `"t:xxx"` / `"h:xxx"`） |
 | `syncFreq` | `1440` | 启动校验频率（分钟）：`10` / `30` / `60` / `360` / `1440`——开新标签页时超过该间隔才向云端校验一次 |
 | `syncFreqTouched` | `false` | 用户是否手动改过启动校验频率；为 `false` 且旧版值 `<360` 时读取时一次性迁到新默认 `1440`（兼容旧账号） |

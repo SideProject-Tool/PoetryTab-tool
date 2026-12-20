@@ -8,6 +8,7 @@ import {
   IoTimeOutline as HistoryIcon,
 } from "react-icons/io5";
 import { safeUrl, findNode } from "../services/collection";
+import { ICON_SIZE_OPTIONS } from "../services/constants";
 import { IS_EXT } from "../../../platform";
 import { colsForWidth, REF_SLOTS } from "../grid";
 import { GAP, defaultCardH, normalizeLayout, migrateV1Layout, visibleColumns, columnsToLayout } from "./board/layoutEngine";
@@ -44,11 +45,10 @@ export default function BookmarkBoard({ col }) {
   const [manage, setManage] = useState(null); // {type:"folder",id}
   const [browsing, setBrowsing] = useState(null); // folderId
   const [fabOpen, setFabOpen] = useState(false);
-  const [modal, setModal] = useState(null); // "group" | "widget" | "todo" | "history"
+  const [modal, setModal] = useState(null); // "group" | "widget" | "history"
   const [newGroup, setNewGroup] = useState("");
   const [wTitle, setWTitle] = useState("");
   const [wUrl, setWUrl] = useState("");
-  const [tTitle, setTTitle] = useState("");
   const [hTitle, setHTitle] = useState("");
 
   useLayoutEffect(() => {
@@ -75,6 +75,9 @@ export default function BookmarkBoard({ col }) {
     const list = Array.isArray(data?.settings?.hiddenCards) ? data.settings.hiddenCards : [];
     return new Set(list.filter((x) => typeof x === "string"));
   }, [data?.settings?.hiddenCards]);
+  const iconSize = ICON_SIZE_OPTIONS.some((o) => o.value === data?.settings?.iconSize)
+    ? data.settings.iconSize
+    : "medium";
 
   /* 网格内的卡片清单：各分组 + iframe 小部件 + 待办清单 + 浏览历史（按设置隐藏） */
   const widgetDefs = useMemo(() => {
@@ -310,6 +313,13 @@ export default function BookmarkBoard({ col }) {
         clone.removeAttribute("href");
         clone.removeAttribute("id");
         clone.style.pointerEvents = "none";
+        const boardEl = t.sourceEl.closest(".bookmark-board");
+        if (boardEl) {
+          const bs = getComputedStyle(boardEl);
+          for (const k of ["--pt-icon-min", "--pt-icon-pct", "--pt-icon-max"]) {
+            ghost.style.setProperty(k, bs.getPropertyValue(k));
+          }
+        }
         ghost.appendChild(clone);
         ghost.style.visibility = "hidden";
         document.body.appendChild(ghost);
@@ -399,11 +409,6 @@ export default function BookmarkBoard({ col }) {
     setWUrl("");
     setModal(null);
   };
-  const submitTodo = () => {
-    col.addTodo({ title: tTitle.trim() || "待办清单" });
-    setTTitle("");
-    setModal(null);
-  };
   const submitHistory = () => {
     col.addHistory({ title: hTitle.trim() || "浏览历史" });
     setHTitle("");
@@ -469,6 +474,7 @@ export default function BookmarkBoard({ col }) {
   return (
     <div
       className={`bookmark-board board-rgl cols-${colCount}${dragId || tileDragActive ? " dragging" : ""}`}
+      data-icon-size={iconSize}
       ref={setBoardEl}
       onDragStart={(e) => e.preventDefault()}
       onClickCapture={(e) => {
@@ -551,7 +557,7 @@ export default function BookmarkBoard({ col }) {
               <button type="button" id="fab-new-widget" onClick={() => { setModal("widget"); setFabOpen(false); }}>
                 <GridIcon className="w-4 h-4" /> iframe小部件
               </button>
-              <button type="button" id="fab-new-todo" onClick={() => { setModal("todo"); setFabOpen(false); }}>
+              <button type="button" id="fab-new-todo" onClick={() => { col.addTodo({}); setFabOpen(false); }}>
                 <TodoIcon className="w-4 h-4" /> 待办清单
               </button>
               {IS_EXT && (
@@ -633,38 +639,6 @@ export default function BookmarkBoard({ col }) {
             </div>
             <div className="bt-empty" style={{ padding: "0 0.8rem 0.8rem" }}>
               添加后出现在末列；部分网站禁止内嵌会显示空白，可用卡片右上角 ⋯ 打开
-            </div>
-          </div>
-        </div>
-      )}
-
-      {modal === "todo" && (
-        <div className="bf-overlay" onClick={() => setModal(null)}>
-          <div className="bf-panel bf-panel-sm" onClick={(e) => e.stopPropagation()}>
-            <div className="bf-header">
-              <h3 className="bf-title">新建待办清单</h3>
-              <div className="bf-header-right">
-                <button type="button" className="bf-close" onClick={() => setModal(null)} title="关闭">
-                  <CloseIcon />
-                </button>
-              </div>
-            </div>
-            <div className="bm-add">
-              <input
-                className="bm-input"
-                type="text"
-                placeholder="标题（可选，默认「待办清单」）"
-                autoFocus
-                value={tTitle}
-                onChange={(e) => setTTitle(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && submitTodo()}
-              />
-              <button type="button" className="bm-add-btn" onClick={submitTodo}>
-                创建
-              </button>
-            </div>
-            <div className="bt-empty" style={{ padding: "0 0.8rem 0.8rem" }}>
-              新卡片出现在末列，在卡片内添加待办条目，可列内排序、跨列拖动
             </div>
           </div>
         </div>

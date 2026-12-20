@@ -18,11 +18,11 @@
 </head>
 <body>
   <h1>Poetry-Tab 隐私权政策</h1>
-  <p class="meta">生效日期：2026-09-21 ｜ 适用于 Poetry-Tab 浏览器扩展及网页版（sync.pathmemos.com）</p>
+  <p class="meta">生效日期：2026-12-20 ｜ 适用于 Poetry-Tab 浏览器扩展及网页版（sync.pathmemos.com）</p>
 
   <h2>一句话总结</h2>
   <div class="card">
-    <b>我们不出售你的数据，不投放广告，不做行为追踪。</b>你的账号只有一个自设 ID 和密码；你的收藏数据只存在你自己的账号空间里。
+    <b>我们不出售你的数据，不投放广告，不做行为追踪。</b>你的账号只有一个自设 ID 和密码；你的收藏数据只存在你自己的账号空间里。按需抓取的网页标题/图标会临时缓存在服务端，详见下文。
     <br /><span class="en">We do not sell your data, show ads, or track you. Your data lives only in your own account space.</span>
   </div>
 
@@ -32,6 +32,8 @@
     <li><b>收藏数据</b>：你主动保存的书签、分组、小组件与偏好设置（主题、搜索引擎、看板列数、诗词分类等）。</li>
     <li><b>时间戳</b>：每次保存的时间，用于多设备版本比对。</li>
     <li><b>浏览历史（仅本机，不上传）</b>：扩展版提供可选的「浏览历史」小组件，<b>仅当你添加该小组件后</b>才会在你的设备本地读取浏览器访问记录用于展示。<b>浏览记录不会上传到服务器，不与任何数据关联，也不与第三方共享</b>；删除该小组件即停止读取。</li>
+    <li><b>网页标题与图标抓取（按需）</b>：新增书签且标题留空时，服务器会请求该书签网址以读取网页标题；手动刷新书签图标时，服务器会请求该书签网址以及 Google、DuckDuckGo 的图标服务来获取网站图标。这些请求会向相应网站或服务发送书签网址、域名等基础请求信息，结果可能缓存在 Cloudflare R2（通常保留 30 天）。打开新标签页不会自动抓取图标。</li>
+    <li><b>背景图片（可选，仅本机缓存）</b>：打开设置的外观页（含背景图片选项）时，浏览器会直接向 images.unsplash.com 请求预设背景的缩略图；选中背景后还会下载完整图片并保存在本机浏览器缓存中。这些图片请求会按常规网络访问向 Unsplash 暴露 IP 地址等基础请求信息。所选背景图片的 URL 会随偏好设置同步，但图片文件本身不上传；未打开设置外观页时不会加载缩略图，已选背景在本地缓存缺失时会自动重新下载完整图片。</li>
   </ul>
   <p>我们不收集：真实姓名、邮箱、手机号、支付信息、精确位置，也不使用任何第三方分析或统计 SDK。浏览历史仅在上述可选小组件场景下于本机读取，永不上传。</p>
 
@@ -43,13 +45,13 @@
   </ul>
 
   <h2>3. 信息的使用</h2>
-  <p>收集的信息<b>仅用于</b>：验证你的登录、在你自有的账号空间内同步与恢复收藏数据。除此之外无任何其他用途。</p>
+  <p>收集的信息<b>仅用于</b>：验证你的登录、在你自有的账号空间内同步与恢复收藏数据；以及按需抓取网页标题/图标并返回给对应书签。除此之外无任何其他用途。</p>
 
   <h2>4. 信息的共享与出售</h2>
-  <p>我们不向任何第三方出售、出租或共享你的个人信息；不将数据用于与核心功能无关的用途；不因与本服务无关的法律要求之外的目的转移数据。基础设施服务商（Cloudflare, Inc.）仅作为数据存储处理方。</p>
+  <p>我们不向任何第三方出售、出租或共享你的个人信息；不将数据用于与核心功能无关的用途；不因与本服务无关的法律要求之外的目的转移数据。基础设施服务商（Cloudflare, Inc.）提供 Worker 计算与 R2 存储；此外，仅在你使用网页标题/图标抓取或背景图片功能时，按上述说明向目标站点、Google、DuckDuckGo 或 Unsplash 发起必要的网络请求，这些服务可能按常规网络访问记录 IP 地址等基础请求信息。</p>
 
   <h2>5. 数据保留与删除</h2>
-  <p>你的数据在你的账号存在期间保留。你可以在扩展或网页版的设置面板中随时<b>退出登录</b>清除本机数据；如需彻底删除云端账号及全部数据，请发送邮件至 <a href="mailto:chenproton@gmail.com">chenproton@gmail.com</a>，我们将在 7 个工作日内删除。</p>
+  <p>你的账号数据在你的账号存在期间保留。退出登录会清除本机保存的会话令牌与当前账号标识，并停止访问账号数据，但本机的账号缓存、诗词轮播进度与已缓存的背景图片仍会保留，以便同一账号重新登录后恢复；如需清除本机数据，可在浏览器中清除该扩展/站点的数据或卸载扩展。如需彻底删除云端账号及全部数据，请发送邮件至 <a href="mailto:chenproton@gmail.com">chenproton@gmail.com</a>，我们将在 7 个工作日内删除。</p>
 
   <h2>6. 未成年人</h2>
   <p>本产品面向一般用户，不刻意收集任何 13 岁以下未成年人的个人信息。</p>
@@ -61,6 +63,6 @@
   <p>邮箱：<a href="mailto:chenproton@gmail.com">chenproton@gmail.com</a> ｜ 项目开源：<a href="https://github.com/SideProject-Tool/PoetryTab-tool" rel="noopener">github.com/SideProject-Tool/PoetryTab-tool</a></p>
 
   <h2>Privacy Policy (English Summary)</h2>
-  <p class="en">Poetry-Tab collects only a self-chosen user ID, a PBKDF2-derived (irreversible) verification value of your password, and the bookmarks/settings you explicitly save. Data is transmitted over HTTPS, stored in Cloudflare R2 within your own account space, and never sold, shared with third parties, or used for unrelated purposes. No analytics or ads. An optional history widget (extension only) reads your browser history on-device for display only — it is never transmitted or shared. Delete anytime via logout (local) or email chenproton@gmail.com (cloud account, processed within 7 business days).</p>
+  <p class="en">Poetry-Tab collects only a self-chosen user ID, a PBKDF2-derived (irreversible) verification value of your password, and the bookmarks/settings you explicitly save. Data is transmitted over HTTPS, stored in Cloudflare R2 within your own account space, and never sold, shared with third parties for unrelated purposes, or used for ads. No analytics. An optional history widget (extension only) reads your browser history on-device for display only — it is never transmitted or shared. Optional title/favicon lookups may request the bookmarked site or Google/DuckDuckGo on demand; optional Unsplash background images are requested directly by your browser from images.unsplash.com. Logging out clears the local session but keeps local account caches, poem progress, and cached background images; clear browser extension data or uninstall to remove them, or email chenproton@gmail.com for cloud account deletion (processed within 7 business days).</p>
 </body>
 </html>

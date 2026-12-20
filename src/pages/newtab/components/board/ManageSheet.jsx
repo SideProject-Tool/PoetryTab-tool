@@ -263,7 +263,7 @@ async function fetchDirectIcon(candidateUrl) {
   }
 }
 
-async function fetchIconValue(row, { force = false } = {}) {
+async function fetchIconValue(row, { force = false, bust = false } = {}) {
   const raw = safeUrl(row.url);
   if (!raw) return "";
   let parsed;
@@ -274,10 +274,14 @@ async function fetchIconValue(row, { force = false } = {}) {
   }
   if (!isPrivateHost(parsed.hostname)) {
     const page = encodeURIComponent(parsed.pathname + parsed.search);
+    /* force=已有图标强制回源；bust=显式单站重试时绕过浏览器 404 缓存（仍复用 R2 缓存）。
+       批量刷新不传 bust，保持稳定 URL 以命中浏览器缓存。 */
+    const bustQuery = force || bust ? `&_=${Date.now()}` : "";
+    const forceQuery = force ? `&refresh=1${bustQuery}` : bustQuery;
     try {
       const res = await fetchWithTimeout(
-        `${CLOUD_SYNC.url}/api/favicon?domain=${encodeURIComponent(parsed.hostname)}&p=${page}&v=${FAVICON_PROXY_VERSION}${force ? "&refresh=1" : ""}&_=${Date.now()}`,
-        { cache: "no-store" },
+        `${CLOUD_SYNC.url}/api/favicon?domain=${encodeURIComponent(parsed.hostname)}&p=${page}&v=${FAVICON_PROXY_VERSION}${forceQuery}`,
+        force ? { cache: "no-store" } : {},
         12000
       );
       if (res.ok) {
@@ -585,6 +589,7 @@ export default function ManageSheet({ col, target, onClose, openInNewTab }) {
     try {
       const value = await fetchIconValue(row, opts);
       if (!value) return false;
+      if (value === row.favicon && row.faviconSource === "fetch") return true;
       applyPatch(row.id, { favicon: value, faviconSource: "fetch" });
       return true;
     } catch {
@@ -597,8 +602,8 @@ export default function ManageSheet({ col, target, onClose, openInNewTab }) {
   const refetchIcon = async (row) => {
     if (iconBusyRef.current.has(row.id)) return;
     setHint("正在重新抓取图标…");
-    /* 单站对已有图标强制回源；没有图标时优先复用 Worker 缓存 */
-    const ok = await saveFetchedIcon(row, { force: Boolean(row.favicon) });
+    /* 单站对已有图标强制回源；没有图标时绕过浏览器 404 缓存但仍复用 Worker/R2 缓存 */
+    const ok = await saveFetchedIcon(row, { force: Boolean(row.favicon), bust: true });
     setHint(ok ? "已重新抓取图标" : "没有抓到可用图标，可换一个网站或手动上传");
     setTimeout(() => setHint(""), 4000);
   };
