@@ -6,18 +6,24 @@ import {
   IoGridOutline as GridIcon,
   IoCheckboxOutline as TodoIcon,
   IoTimeOutline as HistoryIcon,
+  IoDocumentTextOutline as MemoIcon,
 } from "react-icons/io5";
 import { safeUrl, findNode } from "../services/collection";
-import { ICON_SIZE_OPTIONS } from "../services/constants";
+import { ICON_SIZE_OPTIONS, MEMO_HEIGHT_DEFAULT, MEMO_HEIGHT_MIN, MEMO_HEIGHT_MAX } from "../services/constants";
 import { IS_EXT } from "../../../platform";
 import { colsForWidth, REF_SLOTS } from "../grid";
 import { GAP, defaultCardH, normalizeLayout, migrateV1Layout, visibleColumns, columnsToLayout } from "./board/layoutEngine";
-import { GroupWidget, IframeWidget, TodoWidget, HistoryWidget } from "./board/widgets";
+import { GroupWidget, IframeWidget, TodoWidget, HistoryWidget, MemoWidget } from "./board/widgets";
 import GateScreen from "./board/GateScreen";
 
 // 管理工作台 / 子分组浏览只在用户主动打开时才用到：按需懒加载，不占新标签页主包
 const ManageSheet = lazy(() => import("./board/ManageSheet"));
 const FolderBrowser = lazy(() => import("./board/FolderBrowser"));
+
+function memoCardHeight(widget) {
+  const n = Number(widget?.h);
+  return Number.isFinite(n) ? Math.min(MEMO_HEIGHT_MAX, Math.max(MEMO_HEIGHT_MIN, Math.round(n))) : MEMO_HEIGHT_DEFAULT;
+}
 
 /*
  * 云端收藏看板（插件版与网页版共用这一个组件）—— v2 列式布局。
@@ -69,6 +75,7 @@ export default function BookmarkBoard({ col }) {
   const iframeWidgets = useMemo(() => (data ? data.iframeWidgets || [] : []), [data]);
   const todoWidgets = useMemo(() => (data ? data.todoWidgets || [] : []), [data]);
   const historyWidgets = useMemo(() => (data ? data.historyWidgets || [] : []), [data]);
+  const memoWidgets = useMemo(() => (data ? data.memoWidgets || [] : []), [data]);
 
   /* 卡片显隐（云端 settings.hiddenCards） */
   const hiddenCards = useMemo(() => {
@@ -94,8 +101,11 @@ export default function BookmarkBoard({ col }) {
     for (const w of historyWidgets) {
       if (!hiddenCards.has("h:" + w.id)) list.push({ id: "h:" + w.id, kind: "history", widget: w, title: w.title || "浏览历史" });
     }
+    for (const w of memoWidgets) {
+      if (!hiddenCards.has("m:" + w.id)) list.push({ id: "m:" + w.id, kind: "memo", widget: w, title: "备忘录" });
+    }
     return list;
-  }, [folders, iframeWidgets, todoWidgets, historyWidgets, hiddenCards]);
+  }, [folders, iframeWidgets, todoWidgets, historyWidgets, memoWidgets, hiddenCards]);
   const defMap = useMemo(() => new Map(widgetDefs.map((d) => [d.id, d])), [widgetDefs]);
 
   /* 列数：设置优先（2-5），否则按宽度自适应；手机（<640px）一律单列 */
@@ -463,13 +473,29 @@ export default function BookmarkBoard({ col }) {
       return <TodoWidget widget={def.widget} onRemove={col.removeTodo} onUpdate={col.updateTodo} dragHandle={handle} />;
     if (def.kind === "history")
       return <HistoryWidget widget={def.widget} onRemove={col.removeHistory} onUpdate={col.updateHistory} openInNewTab={openInNewTab} dragHandle={handle} />;
+    if (def.kind === "memo")
+      return (
+        <MemoWidget
+          widget={def.widget}
+          text={col.memoTexts?.[def.widget.id] || ""}
+          onTextChange={col.updateMemoText}
+          onRemove={col.removeMemo}
+          onUpdate={col.updateMemo}
+          memoSaveState={col.memoSaveState}
+          memoError={col.memoError}
+          onResolveLocal={col.resolveMemoConflictLocal}
+          onResolveCloud={col.resolveMemoConflictCloud}
+          onFlush={col.flushMemoNow}
+          dragHandle={handle}
+        />
+      );
     return <IframeWidget widget={def.widget} onRemove={col.removeIframe} onUpdate={col.updateIframe} dragHandle={handle} />;
   };
 
   /* 空看板引导：区分「真的没内容」与「内容被全部隐藏」两种空态 */
   const isEmptyBoard = widgetDefs.length === 0;
   const hasAnyContent =
-    !iframeWidgets.length && !todoWidgets.length && !historyWidgets.length && (folders || []).every((f) => !(f.children || []).length);
+    !iframeWidgets.length && !todoWidgets.length && !historyWidgets.length && !memoWidgets.length && (folders || []).every((f) => !(f.children || []).length);
 
   return (
     <div
@@ -524,7 +550,13 @@ export default function BookmarkBoard({ col }) {
                 >
                   <div
                     className="board-card-inner"
-                    style={def.kind === "iframe" ? { minHeight: def.widget?.h || defaultCardH(id) } : undefined}
+                    style={
+                      def.kind === "iframe"
+                        ? { minHeight: def.widget?.h || defaultCardH(id) }
+                        : def.kind === "memo"
+                          ? { height: memoCardHeight(def.widget) }
+                          : undefined
+                    }
                   >
                     {renderWidgetBody(def, null)}
                   </div>
@@ -560,6 +592,9 @@ export default function BookmarkBoard({ col }) {
               <button type="button" id="fab-new-todo" onClick={() => { col.addTodo({}); setFabOpen(false); }}>
                 <TodoIcon className="w-4 h-4" /> 待办清单
               </button>
+              <button type="button" id="fab-new-memo" onClick={() => { col.addMemo({}); setFabOpen(false); }}>
+                <MemoIcon className="w-4 h-4" /> 备忘录
+              </button>
               {IS_EXT && (
                 <button type="button" id="fab-new-history" onClick={() => { setModal("history"); setFabOpen(false); }}>
                   <HistoryIcon className="w-4 h-4" /> 浏览历史
@@ -572,7 +607,7 @@ export default function BookmarkBoard({ col }) {
           type="button"
           id="fab-main"
           className={`board-fab ${fabOpen ? "open" : ""}`}
-          title="网站收藏 / iframe小部件 / 待办清单 / 浏览历史"
+          title="网站收藏 / iframe小部件 / 待办清单 / 备忘录 / 浏览历史"
           onClick={() => setFabOpen((o) => !o)}
         >
           <AddIcon className="w-7 h-7" />

@@ -2,6 +2,7 @@
 // 存储：R2 桶（绑定名 BUCKET）
 //   pt/accounts/<uid>.json             账号记录 {v, iter, salt, authKey, createdAt}
 //   pt/data/<uid>.json                 最新数据 {savedAt, data}（唯一数据副本，无历史快照）
+//   pt/memos/<uid>.json                备忘录文本 {savedAt, texts}（独立版本/ETag，主数据手动同步它自动同步）
 //   pt/favicons/v7/<domain>.bin        favicon 代理缓存（元数据存 contentType；v7 放宽页面图标解析超时，修复慢站点 data URI 图标）
 //   pt/titles/<hash>.json              网页标题代理缓存（30 天）
 //   历史快照功能已下线：pt/data/<uid>/snap-*.json 不再写入，且每次成功保存顺手清空遗留键
@@ -16,6 +17,8 @@
 // 网页：/ 与静态资源来自 ./public；带 hash 的静态资产配 immutable 长缓存
 
 const MAX_BODY = 8 * 1024 * 1024; // 8MB
+const MEMO_MAX_BODY = 1024 * 1024; // 1MB（备忘录文本对象）
+const MEMO_TEXT_MAX = 10000; // 单条备忘录最大字符数（与客户端限制一致）
 const SESSION_TTL = 30 * 24 * 3600; // 30 天（秒）
 const CHALLENGE_TTL = 10 * 60; // 挑战有效期（秒）
 const ITER_DEFAULT = 600000; // PBKDF2 迭代次数（OWASP 推荐）
@@ -137,9 +140,11 @@ async function readAccount(env, uid) {
 
 /* R2 条件写：仅当对象 etag 仍为 expectEtag 时写入（expectEtag=null 表示仅当不存在时创建）。
    预条件不满足返回 null（对象未写入）。R2 put 的 onlyIf 语义与 S3 If-Match/If-None-Match 对齐。 */
-async function casPut(env, key, value, expectEtag) {
+async function casPut(env, key, value, expectEtag, customMetadata) {
   const onlyIf = expectEtag === null ? { etagDoesNotMatch: "*" } : { etagEquals: expectEtag };
-  return env.BUCKET.put(key, value, { onlyIf });
+  const opts = { onlyIf };
+  if (customMetadata) opts.customMetadata = customMetadata;
+  return env.BUCKET.put(key, value, opts);
 }
 
 async function readDataHead(env, uid) {
@@ -163,6 +168,46 @@ async function writeDataCAS(env, uid, data, prev) {
   lastIssuedSavedAt = savedAt;
   const payload = JSON.stringify({ savedAt, data });
   const ok = await casPut(env, `pt/data/${uid}.json`, payload, prev ? prev.etag : null);
+  if (!ok) return { conflict: true };
+  return { conflict: false, savedAt, payload };
+}
+
+/* 备忘录文本独立对象：写入时把 savedAt 写入 R2 customMetadata，
+   GET 的 304 判定只读 head 元数据，不下载正文（每次打开标签页都会走到这里） */
+const memoKey = (uid) => `pt/memos/${uid}.json`;
+async function readMemoHead(env, uid) {
+  const key = memoKey(uid);
+  const head = await env.BUCKET.head(key);
+  if (!head) return null;
+  let savedAt = head.customMetadata && head.customMetadata.savedAt;
+  if (!savedAt) {
+    // 兼容没有元数据的旧/手工对象：退回读取正文
+    const obj = await env.BUCKET.get(key);
+    if (obj) {
+      try { savedAt = (await obj.json()).savedAt; } catch { /* 损坏按无版本处理 */ }
+    }
+  }
+  return { etag: head.etag, savedAt: savedAt || null };
+}
+
+/** If-None-Match 命中判定：接受强/弱 ETag（Cloudflare 压缩可能将响应 ETag 规范化为 W/"..."），
+    也接受逗号分隔列表与 `*` */
+function ifNoneMatchHit(header, savedAt) {
+  if (!header || !savedAt) return false;
+  const etag = `"${savedAt}"`;
+  return header.split(",").some((raw) => {
+    const t = raw.trim();
+    if (t === "*") return true;
+    const tag = t.startsWith("W/") || t.startsWith("w/") ? t.slice(2) : t;
+    return tag === etag;
+  });
+}
+
+async function writeMemoCAS(env, uid, texts, prev) {
+  const savedAt = new Date(Math.max(Date.now(), Date.parse(lastIssuedSavedAt || 0) + 1)).toISOString();
+  lastIssuedSavedAt = savedAt;
+  const payload = JSON.stringify({ savedAt, texts });
+  const ok = await casPut(env, memoKey(uid), payload, prev ? prev.etag : null, { savedAt });
   if (!ok) return { conflict: true };
   return { conflict: false, savedAt, payload };
 }
@@ -261,7 +306,7 @@ async function handleApi(request, env, url) {
     const head = await readDataHead(env, uid);
     if (!head || !head.savedAt) return json({ savedAt: null, data: null });
     const etag = `"${head.savedAt}"`;
-    if (request.headers.get("If-None-Match") === etag) {
+    if (ifNoneMatchHit(request.headers.get("If-None-Match"), head.savedAt)) {
       return new Response(null, { status: 304, headers: { ETag: etag, ...CORS_HEADERS } });
     }
     const obj = await env.BUCKET.get(`pt/data/${uid}.json`);
@@ -306,6 +351,66 @@ async function handleApi(request, env, url) {
       return json({ error: "conflict", savedAt: nowHead ? nowHead.savedAt : null }, 409);
     }
     await purgeSnaps(env, uid); // 快照已下线：顺手清理存量快照键
+    return json({ ok: true, savedAt: r.savedAt });
+  }
+
+  /* 备忘录文本读：独立 R2 对象/版本，ETag=savedAt；If-None-Match 命中时只读 head 元数据返回 304 */
+  if (p === "/api/memos" && request.method === "GET") {
+    const uid = await readSession(env, request);
+    if (!uid) return json({ error: "unauthorized" }, 401);
+    const head = await readMemoHead(env, uid);
+    if (!head || !head.savedAt) return json({ savedAt: null, texts: {} });
+    const etag = `"${head.savedAt}"`;
+    if (ifNoneMatchHit(request.headers.get("If-None-Match"), head.savedAt)) {
+      return new Response(null, { status: 304, headers: { ETag: etag, ...CORS_HEADERS } });
+    }
+    const obj = await env.BUCKET.get(memoKey(uid));
+    if (!obj) return json({ savedAt: null, texts: {} });
+    let payload;
+    try {
+      payload = await obj.json();
+    } catch {
+      return json({ savedAt: null, texts: {} }); // 损坏按空处理，避免锁死客户端
+    }
+    const texts = payload && payload.texts && typeof payload.texts === "object" && !Array.isArray(payload.texts)
+      ? payload.texts
+      : {};
+    return json({ savedAt: payload.savedAt || head.savedAt, texts }, 200, { ETag: etag });
+  }
+
+  /* 备忘录文本写：整份覆盖 + 乐观锁（与主数据同款 R2 CAS）；体积/形状校验在服务端兜底 */
+  if (p === "/api/memos" && request.method === "PUT") {
+    const uid = await readSession(env, request);
+    if (!uid) return json({ error: "unauthorized" }, 401);
+    if (Number(request.headers.get("Content-Length") || 0) > MEMO_MAX_BODY) {
+      return json({ error: "payload too large (1MB max)" }, 413);
+    }
+    const body = await request.text();
+    if (body.length > MEMO_MAX_BODY) return json({ error: "payload too large (1MB max)" }, 413);
+    let payload;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      return json({ error: "invalid json" }, 400);
+    }
+    const texts = payload && payload.texts;
+    if (!texts || typeof texts !== "object" || Array.isArray(texts)) {
+      return json({ error: "invalid memo shape" }, 400);
+    }
+    for (const [id, text] of Object.entries(texts)) {
+      if (typeof id !== "string" || !id || typeof text !== "string" || text.length > MEMO_TEXT_MAX) {
+        return json({ error: "invalid memo text" }, 400);
+      }
+    }
+    const head = await readMemoHead(env, uid);
+    if (head && head.savedAt && request.headers.get("X-Base-SavedAt") !== head.savedAt) {
+      return json({ error: "conflict", savedAt: head.savedAt }, 409);
+    }
+    const r = await writeMemoCAS(env, uid, texts, head);
+    if (r.conflict) {
+      const nowHead = await readMemoHead(env, uid);
+      return json({ error: "conflict", savedAt: nowHead ? nowHead.savedAt : null }, 409);
+    }
     return json({ ok: true, savedAt: r.savedAt });
   }
 

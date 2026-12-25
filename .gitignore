@@ -3,10 +3,10 @@
 
 # 二进制输出目录
 .output
-/assets/fonts/.src
 
 # wxt 配置
 .wxt
+.wrangler
 
 # 依赖
 node_modules

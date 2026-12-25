@@ -81,7 +81,7 @@ export default function PoemLibManager({ col }) {
     }
     col.updatePoem(editing.uuid, { content: editing.content, author: editing.author, source: editing.source });
     setEditing(null);
-    setTip("✓ 已保存");
+    setTip("✓ 已保存到本地");
   };
 
   return (

@@ -23,8 +23,8 @@
 ```
 
 - **一套代码双端发布**：扩展（WXT 构建，manifest 继承 package.json 版本）与网页版（Vite 构建 dist-web）共享 `src/pages/newtab` 全部界面与逻辑
-- **平台差异收敛在 `src/platform.js`**：`openUrl`（扩展 chrome.tabs / 网页 window.open）、`getBrowserBookmarks`（仅扩展，读 chrome.bookmarks）、`getHistory`（仅扩展，读 chrome.history，仅本机）
-- 数据双向互通：扩展里改的收藏，网页版登录同 ID 即见
+- **平台差异收敛在 `src/platform.js`**：`openUrl`（扩展 `chrome.tabs`：新标签页用 `tabs.create`，当前标签页替换为「同位置新建目标标签页并关闭原标签页」，让目标请求与新标签页一样由浏览器发起、规避部分站点对 `chrome-extension://` 跨域来源的拒绝；网页用 `window.open` / 页内跳转）、`getBrowserBookmarks`（仅扩展，读 chrome.bookmarks）、`getHistory`（仅扩展，读 chrome.history，仅本机）
+- 账号与数据互通：主数据手动上传/从云端恢复后两端可见；备忘录文本自动同步；扩展与网页版共用同一套 React 代码
 
 ## 二、模块职责
 
@@ -42,21 +42,24 @@ src/pages/newtab/
     PoemLibManager.jsx    词库管理面板（分类切换 + 表格增删改 + 搜索分页；内置删=隐藏可恢复、改=覆盖）
     board/
       layoutEngine.js     布局纯函数：v2 列式归一、v1→v2 迁移、槽位↔显示列换算
-      widgets.jsx         卡片部件（memo 化）：分组卡（子分组标签并入标题行并可直接拖拽排序、已保存图标圆角展示）/ iframe 卡（⋯ 菜单、懒挂载、标题栏悬停浮现）/ 待办清单卡（无标题、未做/已做页签、操作悬停浮现、悬停 + 弹窗新增、卡片底色预设、行内编辑、卡内把手拖拽）/ 浏览历史卡（仅扩展版，本机 chrome.history 实时查询）
+      widgets.jsx         卡片部件（memo 化）：分组卡（子分组标签并入标题行并可直接拖拽排序、已保存图标圆角展示）/ iframe 卡（⋯ 菜单、懒挂载、离屏卸载、标题栏悬停浮现、可逐卡保持加载）/ 待办清单卡（无标题、未做/已做页签、操作悬停浮现、悬停 + 弹窗新增、卡片底色预设、行内编辑、卡内把手拖拽）/ 浏览历史卡（仅扩展版，本机 chrome.history 实时查询）/ 备忘录卡（无标题、输入区无边框、支持 Markdown 编辑/预览、高度与背景色可配置、卡内滚动隐藏滚动条、字数、同步状态、冲突选择）
+      MemoMarkdown.jsx    备忘录 Markdown 安全渲染：常用 Markdown 子集，输出 React 元素（不用 dangerouslySetInnerHTML），原始 HTML 按文字显示
       ManageSheet.jsx     卡片管理工作台：左树右列表（收录 / 批量 / 搜索 / 上下移按钮排序 / 批量移动 / 自动取名 / 手动上传、清除、重新抓取与按分组刷新图标）
       FolderBrowser.jsx   子分组浏览浮层（面包屑 + 磁贴）
       Popover.jsx         锚点定位浮层（⋯ 菜单等，portal 渲染、防裁剪防遮挡；实测内容尺寸定位与翻转，不用估算高度）
       GateScreen.jsx      登录门
   hooks/
-    useCollection.js      云数据层（全部业务规则在此：认证、保存管线、冲突仲裁、CRUD、撤销）
+    useCollection.js      云数据层（全部业务规则在此：认证、主数据手动上传/下载、冲突确认、备忘录文本快速通道、本地缓存读写、CRUD、撤销）
     useContentEngine.js   诗词引擎（分类加载、词库合并按 rev 感知、洗牌轮播）
   services/
     collection.js         数据契约纯函数（树操作、safeUrl 白名单、搜索展平、poemLib 词库操作与归一）
     bookmarks.js          书签导入（Netscape HTML 解析、去重合并）
     contentEngine.js      诗词源（12 分类按需 chunk + 用户词库合并）
+    localCache.js         本地缓存适配：localStorage 快读 + IndexedDB 大容量兜底，按 uid 分槽（主数据 / 备忘录文本）
     meta.js               网页标题代理客户端
     constants.js          端点 / 引擎 / 主题常量
 worker/src/worker.js       同步 API 全部实现（部署源）
+worker/wrangler.toml       Worker 运行配置（不含密钥，随仓库维护）
 ```
 
 ## 三、关键设计决策（为什么是现在这样）
@@ -76,10 +79,19 @@ worker/src/worker.js       同步 API 全部实现（部署源）
 - 磁贴跨分组拖拽复用同一套几何判点：目标 = 指针下的分组卡（data-drop-folder 标明当前可见子分组），插入位 = 目标磁贴网格的行列中点；浮层用 DOM 克隆跟手，不触发 React 重渲染；松手后经 `moveNode` 一次落到目标分组指定位置
 - 子分组标签排序在同一组件内完成：本地预览顺序 + 松手一次 `reorderNode` 落库
 
-### 3. 同步：整份覆盖 + 强制仲裁，而非合并
+### 3. 同步：主数据手动整份覆盖，备忘录文本独立快速通道
 
-- 字段级/CRDT 合并对该产品体量是过度设计；整份覆盖 + R2 条件写 CAS + savedAt 乐观锁已把「静默丢数据」概率压到零
-- 仲裁规则确保**用户永远明确知道哪份胜出**（详见 `sync-and-data.md` 第三节）
+- 主数据（收藏/卡片/设置/词库/布局）完全手动：打开只读本地缓存，编辑只写本地，只有用户点「上传到云端」才 PUT、点「从云端恢复」才 GET；原先的快慢层防抖、关页兜底、失败定时重试全部移除。目标是最小化 Cloudflare 请求、让打开页面零网络（备忘录除外）
+- 备忘录文本是高频小块数据，单独存 R2 对象 `pt/memos/<uid>.json` 并走 `/api/memos`（独立 ETag/CAS/乐观锁）；每次页面可见打开/刷新只做一次条件 GET（卡片集合变化时再校验），文本停止输入约 500ms 后自动 PUT。主数据保存不会推进备忘录版本，备忘录保存也不会推进主数据版本，避免互相把对方的未上传修改卷进冲突
+- 主数据仍为整份覆盖；冲突由既有 R2 CAS + `savedAt` 乐观锁检测，用户手动上传遇 409 时明确确认「以本地覆盖」或改用「从云端恢复」；备忘录冲突在卡片内独立处理
+- 本地缓存按 uid 分槽：localStorage 优先（同步快读），写满/写入失败时写 IndexedDB（主数据上限 8MB 超过 localStorage 约 5MB 配额）；未上传修改（dirty）持久化
+- 所有模块无周期定时器：没有健康检查轮询、没有后台 service worker、没有 WebSocket；错误重试改为事件驱动（备忘录联网恢复/再次编辑；主数据纯手动）
+- 详见 `sync-and-data.md` 第二、三节
+
+### 3b. iframe：浏览器原生缓存 + 离屏卸载
+
+- iframe 跨标签页/跨页面缓存只看目标站点的 HTTP 缓存头；插件不新增全站权限、不做服务器代理（避免权限扩张与 Cloudflare 用量/兼容性成本）
+- 仍保留懒挂载与错峰加载；离开视口约 1.5–2 屏后卸载 iframe 释放内存，滚回时重新挂载并争取命中浏览器缓存；preconnect 仅靠近视口时生效；逐卡「保持加载」可选（默认关闭）
 
 ### 4. 会话与密码：无状态令牌 + 派生密钥
 
@@ -104,37 +116,37 @@ worker/src/worker.js       同步 API 全部实现（部署源）
 | 策略 | 位置 | 收益 |
 |---|---|---|
 | 卡片组件 memo 化 | widgets.jsx | 开菜单/弹窗不再全树重渲染 |
-| 快慢双通道保存 + 启动新鲜窗 | useCollection | 云端请求数降约七成（省 Workers/R2 配额；关页 keepalive 兜底不丢改动） |
+| 主数据完全手动同步（无自动校验/上传） | useCollection | 打开新标签页零主数据请求；写入只在用户点上传时发生，Workers/R2 消耗最低 |
+| 备忘录文本独立轻量对象 + 可见时单次条件 GET | useCollection / worker | 新开/刷新可达近实时；304 只读 R2 元数据，其他数据仍低频/手动 |
+| 本地缓存按 uid 分槽：localStorage 快读 + IndexedDB 兜底 | localCache.js / useCollection | 大数据（>5MB）也能离线打开直接展示，不会因配额静默丢缓存 |
 | `content-visibility: auto` | .board-card CSS | 视口外卡片跳过渲染 |
-| iframe 懒挂载（滚入 ±300px 才加载，会话内不重载）+ 挂载错峰（多部件逐个拉起） | IframeWidget | 新标签页首屏只加载可见部件，且不并发挤占主线程/网络 |
-| font-display: optional + JS 预加载字体 | index.jsx / fonts.css | 重复打开零换字闪烁，首访尽早并行抓取 |
+| iframe 懒挂载（滚入 ±300px 才加载）+ 挂载错峰（多部件逐个拉起）+ 离屏卸载 | IframeWidget | 首屏只加载可见部件；长时间滚动多个 iframe 不再累积内存 |
+| 不打包、不预加载 webfont，直接使用浏览器系统字体 | Tailwind preflight（App.css） | 首屏少约 2.3MB 字体资源，避免字体缺字与源文件依赖 |
 | 拖拽直接改样式 + 相等性守卫 | BookmarkBoard | 拖拽零渲染风暴 |
 | GET 带 ETag → 304 | useCollection + worker | 开新标签页未变化时零流量 |
 | 静态资产 immutable 一年缓存 | worker | 冷启动免回源 |
 | HTML no-store | worker | 发版即时生效 |
-| 江西拙楷字体子集化（subset-zhuokai.mjs） | assets/fonts | 字体只含实际用字 |
 | 背景图片下载后写入 Cache Storage | App.jsx | 切换/重开新标签页直接读本地缓存，不重复下载，也不占 Worker |
 | 诗词分类按需 chunk | contentEngine.js | 只加载启用的分类 |
 | 词库修改=隐藏+覆盖（不动内置语料） | poemLib（collection.js） | 内置语料包升级不丢用户修改；rev 单调递增驱动轮播重洗，免全量比对 |
 | 低频界面懒加载（设置弹窗/搜索浮层/管理工作台/子分组浏览） | React.lazy 拆 chunk | 主包瘦身约三成，新标签页首帧更快；点开对应功能才有一次性加载 |
-| iframe 挂载即 preconnect | IframeWidget | 滚入视口前完成 DNS/TLS 握手，iframe 加载体感更快 |
-| 启动校验频率可配置 | settings.syncFreq | 请求量与跨设备新鲜度自选平衡（默认 1 天；10 分钟 / 30 分钟 / 1 小时 / 6 小时 / 1 天）；数据安全始终由 409 仲裁兜底 |
-| 304 也刷新 `fetchedAt` | useCollection | 确认云端未变化后更新缓存新鲜度，后续新标签页在同一频率内直接复用缓存、不再重复请求 |
+| iframe 靠近视口才 preconnect | IframeWidget | 不预先为所有离屏卡片建立连接，减少空闲连接/内存 |
+| 取消 30s 保存失败重试与全部自动保存定时器 | useCollection | 无持续定时器/周期请求；离线只影响下次手动上传 |
 | 自动列数仅在档位变化时更新 | BookmarkBoard / grid.js | 窗口同档位缩放不触发看板重渲染 |
 | 磁贴列数随看板列数映射 + 容器查询缩放 | App.css | 分组卡内行数按 5→3 / 4→4 / 3→6 / 2→8 映射，窄卡片内自动缩小间距与图标 |
 | 磁贴拖拽浮层零重渲染 | BookmarkBoard | 拖动中只直接改 DOM transform，仅目标分组变化时更新一次高亮 |
 
 ## 五、Worker 与存储
 
-- Worker 名 `proton-collect-sync`，自定义域 sync.pathmemos.com（`wrangler.toml` 保存在部署机上、不入本仓库，兼容日期等以服务器配置为准）
-- R2 键布局：`pt/accounts/<uid>.json`（账号）、`pt/data/<uid>.json`（最新数据）、`pt/favicons/v7/<domain>[@<path-hash>].bin`、`pt/titles/<hash>.json`
+- Worker 名 `proton-collect-sync`，自定义域 sync.pathmemos.com；`worker/wrangler.toml` 已入库（运行配置，不含密钥），兼容日期以该文件为准
+- R2 键布局：`pt/accounts/<uid>.json`（账号）、`pt/data/<uid>.json`（最新主数据）、`pt/memos/<uid>.json`（备忘录文本）、`pt/favicons/v7/<domain>[@<path-hash>].bin`、`pt/titles/<hash>.json`
 - 绑定：`BUCKET`(R2)、`ASSETS`(静态资产，**必须显式 binding 且 run_worker_first=true**——缺省不注入 env.ASSETS、资产直出绕过 Worker，详见 AGENTS 部署节)、`SYNC_TOKEN`(云端 secret，会话/挑战签名)
 - 静态资产：Worker 托管 dist-web；`/assets/*` 一年 immutable，HTML no-store
 - 本地全量自测：`node scripts/test-worker.mjs`（内存 R2 模拟）；线上冒烟：`node scripts/test-auth.mjs`
 
 ## 六、部署与分发（详见 AGENTS.md）
 
-- 网页版 + Worker：`./deploy-web.sh`（构建 → scp 构建机 192.168.1.44 → 服务器 wrangler deploy）
+- 网页版 + Worker：`./deploy-web.sh`（控制机本地构建 → 本机 `wrangler deploy`；运行时只在 Cloudflare，不再使用 192.168.1.44 构建机）
 - 扩展本地：`pnpm build`（带 key 固定 ID）；**商店包：`STORE_BUILD=1 pnpm zip`**（无 key，商店重签名）
 - 扩展分发仅通过 Chrome/Edge 商店（无自更新渠道）
 - 发版次序与检查清单见 AGENTS「发版与商店提交」

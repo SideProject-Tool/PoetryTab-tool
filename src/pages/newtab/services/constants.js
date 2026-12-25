@@ -1,17 +1,20 @@
 /** 主题名映射（daisyUI）：settings.theme 的 light/dark/sync → data-theme */
 export const THEME_NAMES = { light: "cupcake", dark: "halloween" };
 
-export const FONTNAME_LIST = [
-  // 江西拙楷（手写楷体，含应用全量字符子集）
-  "JXZhuoKai",
-];
-
 export const CLOUD_SYNC = {
   url: "https://sync.pathmemos.com",
 };
 
 /** favicon 代理缓存协议版本：Worker R2 前缀与客户端 URL 参数需同步递增，用于丢弃旧缓存 */
 export const FAVICON_PROXY_VERSION = 7;
+
+/** 单张备忘录最大字符数（客户端输入限制；Worker 同样校验） */
+export const MEMO_TEXT_MAX = 10000;
+
+/** 备忘录卡片高度（像素）：默认 240，可在卡片 ⋯ 菜单自定义 */
+export const MEMO_HEIGHT_DEFAULT = 240;
+export const MEMO_HEIGHT_MIN = 200;
+export const MEMO_HEIGHT_MAX = 2000;
 
 /** 分组磁贴图标大小档位（对应 App.css 的 CSS 变量） */
 export const ICON_SIZE_OPTIONS = [
@@ -46,15 +49,6 @@ export const BACKGROUND_IMAGES = [
   { label: "山谷晨雾", url: unsplash("photo-1506744038136-46273834b3fb") },
   { label: "原野雪山", url: unsplash("photo-1472214103451-9374bd1c798e") },
   { label: "雪山湖光", url: unsplash("photo-1493246507139-91e8fad9978e") },
-];
-
-/** 启动校验频率选项（分钟）：页面内容变化不频繁时尽量复用缓存，减少启动请求 */
-export const SYNC_FREQ_OPTIONS = [
-  { value: 10, label: "10 分钟" },
-  { value: 30, label: "30 分钟" },
-  { value: 60, label: "1 小时" },
-  { value: 360, label: "6 小时" },
-  { value: 1440, label: "1 天" },
 ];
 
 export const SEARCH_ENGINES = {

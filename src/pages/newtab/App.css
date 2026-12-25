@@ -5,11 +5,7 @@
   logs: false;
 }
 
-@import "../../../assets/fonts/fonts.css";
-
-
 :root {
-  --custom-font-name: "JXZhuoKai";
   --pt-bg-veil: rgba(255, 255, 255, 0.42);
   --pt-bg-text-shadow: 0 1px 12px rgba(255, 255, 255, 0.55);
 }
@@ -17,10 +13,6 @@ html[data-theme="halloween"] {
   --pt-bg-veil: rgba(8, 10, 14, 0.5);
   --pt-bg-text-shadow: 0 2px 14px rgba(0, 0, 0, 0.55);
 }
-.custom-font {
-  font-family: var(--custom-font-name), "JXZhuoKai", "KaiTi", "楷体", serif;
-}
-
 html[data-bg-image="1"] #pc-poem,
 html[data-bg-image="1"] .pc-poem-hint {
   text-shadow: var(--pt-bg-text-shadow);
@@ -78,7 +70,7 @@ html[data-bg-image="1"] .pc-poem-hint {
   transform: rotate(30deg);
 }
 
-/* 冲突仲裁提示：出现即说明自动保存已暂停，等用户二选一 */
+/* 冲突仲裁提示：云端有更新，等用户在「上传到云端 / 从云端恢复」中二选一 */
 .settings-conflict-tip {
   margin: 0.3rem 0.85rem 0.5rem;
   padding: 0.5rem 0.7rem;
@@ -2037,7 +2029,6 @@ html[data-bg-image="1"] .pc-poem-hint {
   position: absolute;
   right: 3vw;
   top: 1vh;
-  font-family: var(--custom-font-name), "KaiTi", serif;
   font-size: min(36vw, 26rem);
   line-height: 1;
   color: color-mix(in oklab, var(--color-primary) 8%, transparent);
@@ -2059,7 +2050,6 @@ html[data-bg-image="1"] .pc-poem-hint {
 }
 
 .gate-title {
-  font-family: var(--custom-font-name), "KaiTi", serif;
   font-size: 2.5rem;
   letter-spacing: 0.05em;
   margin: 1rem 0 0.3rem;
@@ -2178,16 +2168,344 @@ html[data-bg-image="1"] .pc-poem-hint {
   z-index: 60;
   padding: 4px 12px;
   border-radius: 999px;
+  border: 0;
   font-size: 12px;
   line-height: 1.5;
+  font-family: inherit;
   color: #fff;
   background: color-mix(in oklab, var(--color-error, #c74646) 88%, #000);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
-  pointer-events: none;
+  cursor: pointer;
+  pointer-events: auto;
 }
 
 .sync-badge.conflict {
   background: color-mix(in oklab, #be8228 88%, #000);
+}
+
+.sync-badge.dirty {
+  background: color-mix(in oklab, #476993 88%, #000);
+}
+
+/* ===== 备忘录卡片 ===== */
+.board-widget-memo {
+  height: 100%;
+  /* 自定义背景色时使用纯色，不再叠 base-* 的白纸渐变，保证颜色准确且深色背景可读 */
+  background: var(--pt-card-bg);
+}
+.board-widget-memo .board-widget-header {
+  flex: 0 0 auto;
+  height: 1.4rem;
+  padding: 0.1rem 0.35rem 0;
+  gap: 0.25rem;
+  cursor: grab;
+}
+.board-memo-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  color: inherit;
+  opacity: 0;
+  cursor: grab;
+  pointer-events: auto;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+.board-widget-memo:hover .board-memo-grip,
+.board-widget-memo:focus-within .board-memo-grip,
+.board-widget-memo.chrome-pinned .board-memo-grip {
+  opacity: 0.42;
+}
+.board-widget-memo:hover .board-memo-grip:hover {
+  opacity: 0.78;
+  background-color: color-mix(in oklab, var(--color-base-content) 8%, transparent);
+}
+@media (hover: none) {
+  .board-memo-grip { opacity: 0.42; }
+}
+.board-widget-memo .board-widget-action {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+.board-memo-bg-row {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.board-memo-color {
+  width: 1.3rem;
+  height: 1.3rem;
+  min-width: 1.3rem;
+  padding: 0;
+  border: 1px solid color-mix(in oklab, var(--color-base-content) 16%, transparent);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.board-memo-color::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+.board-memo-color::-webkit-color-swatch {
+  border: none;
+  border-radius: 50%;
+}
+.board-memo-color::-moz-color-swatch {
+  border: none;
+  border-radius: 50%;
+}
+.board-memo-color:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-primary) 62%, transparent);
+  outline-offset: 2px;
+}
+.board-memo-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0 0.4rem 0.25rem;
+  overflow: hidden;
+}
+.board-memo-textarea {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  resize: none;
+  padding: 0.1rem 0.25rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  outline: none;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.board-memo-textarea:focus {
+  outline: none;
+}
+.board-memo-textarea::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+.board-memo-textarea::placeholder {
+  color: color-mix(in oklab, var(--color-base-content) 38%, transparent);
+}
+.board-memo-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0.1rem 0.25rem;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  cursor: text;
+}
+.board-memo-preview::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+.board-memo-empty {
+  padding: 0.1rem 0.25rem;
+  color: color-mix(in oklab, var(--color-base-content) 45%, transparent);
+  font-size: 0.82rem;
+}
+.board-memo-markdown {
+  font-size: 0.9rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.board-memo-markdown > :first-child {
+  margin-top: 0;
+}
+.board-memo-markdown > :last-child {
+  margin-bottom: 0;
+}
+.board-memo-markdown p {
+  margin: 0.35rem 0;
+}
+.board-memo-markdown h1,
+.board-memo-markdown h2,
+.board-memo-markdown h3,
+.board-memo-markdown h4,
+.board-memo-markdown h5,
+.board-memo-markdown h6 {
+  margin: 0.55rem 0 0.25rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.board-memo-markdown h1 { font-size: 1.25rem; }
+.board-memo-markdown h2 { font-size: 1.15rem; }
+.board-memo-markdown h3 { font-size: 1.05rem; }
+.board-memo-markdown h4 { font-size: 0.98rem; }
+.board-memo-markdown h5 { font-size: 0.93rem; }
+.board-memo-markdown h6 { font-size: 0.9rem; }
+.board-memo-markdown ul,
+.board-memo-markdown ol {
+  margin: 0.3rem 0;
+  padding-left: 1.25rem;
+}
+.board-memo-markdown ul {
+  list-style: disc;
+}
+.board-memo-markdown ol {
+  list-style: decimal;
+}
+.board-memo-markdown li {
+  margin: 0.12rem 0;
+}
+.board-memo-markdown li.md-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.35rem;
+  list-style: none;
+  margin-left: -1.05rem;
+}
+.board-memo-markdown .md-task-box {
+  flex: 0 0 auto;
+  line-height: inherit;
+}
+.board-memo-markdown blockquote {
+  margin: 0.35rem 0;
+  padding: 0.15rem 0 0.15rem 0.65rem;
+  border-left: 3px solid color-mix(in oklab, var(--color-base-content) 25%, transparent);
+  opacity: 0.85;
+}
+.board-memo-markdown code {
+  padding: 0.08em 0.3em;
+  border-radius: 0.3rem;
+  background: color-mix(in oklab, var(--color-base-content) 10%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82em;
+  word-break: break-word;
+}
+.board-memo-markdown pre {
+  margin: 0.35rem 0;
+  padding: 0.5rem 0.6rem;
+  border-radius: 0.5rem;
+  background: color-mix(in oklab, var(--color-base-content) 8%, transparent);
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  white-space: pre;
+}
+.board-memo-markdown pre::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+.board-memo-markdown pre code {
+  padding: 0;
+  background: transparent;
+  font-size: 0.8rem;
+}
+.board-memo-markdown a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, currentColor 45%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.board-memo-markdown a:hover {
+  text-decoration-color: currentColor;
+}
+.board-memo-markdown img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.4rem;
+  vertical-align: middle;
+}
+.board-memo-markdown hr {
+  margin: 0.6rem 0;
+  border: 0;
+  border-top: 1px solid color-mix(in oklab, var(--color-base-content) 14%, transparent);
+}
+.board-memo-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.65rem;
+  font-variant-numeric: tabular-nums;
+}
+.board-memo-meta-left {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: 0 0 auto;
+}
+.board-memo-meta-left > span {
+  opacity: 0.55;
+}
+.board-memo-mode {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.65rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  opacity: 0.75;
+  cursor: pointer;
+}
+.board-memo-mode:hover {
+  opacity: 1;
+}
+.board-memo-mode:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-primary) 62%, transparent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.board-memo-status {
+  flex: 1 1 auto;
+  text-align: right;
+  overflow-wrap: anywhere;
+  opacity: 0.55;
+}
+.board-memo-meta .error {
+  color: var(--color-error);
+  opacity: 1;
+}
+.board-memo-retry {
+  margin-left: 0.35rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-primary);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.board-memo-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.45rem 0.55rem;
+  border-radius: 0.55rem;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  border: 1px solid color-mix(in oklab, oklch(0.72 0.17 55) 45%, transparent);
+  background: color-mix(in oklab, oklch(0.72 0.17 55) 12%, transparent);
+}
+.board-memo-conflict > div {
+  display: flex;
+  gap: 0.4rem;
+}
+.board-memo-conflict button {
+  padding: 0.22rem 0.55rem;
+  border-radius: 0.45rem;
+  border: 1px solid color-mix(in oklab, var(--color-base-content) 16%, transparent);
+  background: color-mix(in oklab, var(--color-base-100) 75%, transparent);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
 
 /* ===== 管理工作台（⋯ 打开）：桌面分栏 / 手机全屏 ===== */
@@ -2207,8 +2525,6 @@ html[data-bg-image="1"] .pc-poem-hint {
   border-radius: 1rem;
   box-shadow: 0 18px 48px color-mix(in oklab, var(--color-base-content) 26%, transparent);
   overflow: hidden;
-  /* 管理界面使用系统中文 UI 字体，避免展示字体缺字影响功能文案 */
-  font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Hiragino Sans GB", sans-serif;
 }
 
 .ms-header {

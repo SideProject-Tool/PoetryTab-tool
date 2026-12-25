@@ -1,4 +1,4 @@
-/* Worker 本地自测：内存 R2 mock 跑全接口（注册/登录/防枚举/ETag/CAS/快照清零/favicon/CORS）。
+/* Worker 本地自测：内存 R2 mock 跑全接口（注册/登录/防枚举/ETag/CAS/主数据与备忘录/快照清零/favicon/CORS）。
    用法：node scripts/test-worker.mjs  （不碰线上，R2/fetch 均为本地模拟） */
 import worker from "../worker/src/worker.js";
 
@@ -32,6 +32,10 @@ class R2Mock {
     return "etag" + (h >>> 0) + "-" + s.length;
   }
   async get(key) {
+    const e = this.map.get(key);
+    return e ? new R2ObjectMock(e.key, e.body, e.customMetadata, e.uploaded, e.etag) : null;
+  }
+  async head(key) {
     const e = this.map.get(key);
     return e ? new R2ObjectMock(e.key, e.body, e.customMetadata, e.uploaded, e.etag) : null;
   }
@@ -147,6 +151,8 @@ const etag = r.headers.get("ETag");
 check("GET 返回 ETag=savedAt", r.status === 200 && etag === `"${put1.savedAt}"`, etag);
 r = await callApi("/data", { headers: { ...H, "If-None-Match": etag } });
 check("If-None-Match 命中 304", r.status === 304, r.status);
+r = await callApi("/data", { headers: { ...H, "If-None-Match": `W/${etag}` } });
+check("弱 ETag 也命中 304", r.status === 304, r.status);
 r = await callApi("/data", { headers: { ...H, "If-None-Match": '"stale"' } });
 check("过期版本返回 200 全量", r.status === 200 && (await r.json()).data.folders[0].id === "f1", r.status);
 
@@ -186,6 +192,38 @@ r = await callApi("/data", { method: "PUT", headers: { ...H, "X-Base-SavedAt": p
 check("带存量快照仍可正常保存", r.status === 200, r.status);
 const snapKeys = [...env.BUCKET.map.keys()].filter((k) => k.includes("/snap-"));
 check("存量快照随保存清零", snapKeys.length === 0, JSON.stringify(snapKeys));
+
+console.log("— 备忘录文本 —");
+const mainBeforeMemo = await (await callApi("/data", { headers: H })).json();
+r = await callApi("/memos", { headers: H });
+let memoBody = await r.json();
+check("无备忘录时返回空对象", r.status === 200 && memoBody.savedAt === null && Object.keys(memoBody.texts || {}).length === 0, r.status + JSON.stringify(memoBody));
+r = await callApi("/memos", { headers: { ...H, "X-Base-SavedAt": "" }, method: "PUT", body: JSON.stringify({ texts: { mm_1: "第一版" } }) });
+const memoPut1 = await r.json();
+check("首次写备忘录成功", r.status === 200 && memoPut1.savedAt, r.status + JSON.stringify(memoPut1));
+r = await callApi("/memos", { headers: H });
+memoBody = await r.json();
+const memoEtag = r.headers.get("ETag");
+check("读备忘录文本与 ETag", r.status === 200 && memoBody.texts.mm_1 === "第一版" && memoEtag === `"${memoPut1.savedAt}"`, r.status + JSON.stringify(memoBody));
+r = await callApi("/memos", { headers: { ...H, "If-None-Match": memoEtag } });
+check("备忘录 If-None-Match 命中 304", r.status === 304, r.status);
+r = await callApi("/memos", { headers: { ...H, "If-None-Match": `W/${memoEtag}` } });
+check("备忘录弱 ETag 也命中 304", r.status === 304, r.status);
+r = await callApi("/memos", { headers: { ...H, "X-Base-SavedAt": "stale-version" }, method: "PUT", body: JSON.stringify({ texts: { mm_1: "x" } }) });
+check("备忘录过期 base 409 且带当前 savedAt", r.status === 409 && (await r.json()).savedAt === memoPut1.savedAt, r.status);
+r = await callApi("/memos", { headers: { ...H, "X-Base-SavedAt": memoPut1.savedAt }, method: "PUT", body: JSON.stringify({ texts: { mm_1: "第二版" } }) });
+const memoPut2 = await r.json();
+check("备忘录正确 base 更新", r.status === 200 && memoPut2.savedAt && memoPut2.savedAt !== memoPut1.savedAt, r.status + JSON.stringify(memoPut2));
+const mainAfterMemo = await (await callApi("/data", { headers: H })).json();
+check("备忘录写入不推进主数据版本", mainAfterMemo.savedAt === mainBeforeMemo.savedAt, `${mainBeforeMemo.savedAt} -> ${mainAfterMemo.savedAt}`);
+r = await callApi("/memos", { method: "PUT", headers: { ...H, "X-Base-SavedAt": memoPut2.savedAt }, body: JSON.stringify({ texts: [] }) });
+check("备忘录形状非法 400", r.status === 400, r.status);
+r = await callApi("/memos", { method: "PUT", headers: { ...H, "X-Base-SavedAt": memoPut2.savedAt }, body: JSON.stringify({ texts: { mm_1: "x".repeat(10001) } }) });
+check("单条备忘录超 10000 字符 400", r.status === 400, r.status);
+r = await callApi("/memos", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ texts: { mm_1: "x" } }) });
+check("备忘录无会话 401", r.status === 401, r.status);
+r = await callApi("/memos", { method: "PUT", headers: { ...H, "X-Base-SavedAt": memoPut2.savedAt }, body: JSON.stringify({ texts: { mm_1: "x".repeat(1024 * 1024) } }) });
+check("备忘录请求体超 1MB 413", r.status === 413, r.status);
 
 console.log("— favicon 代理 —");
 globalThis.fetch = async (up) => {

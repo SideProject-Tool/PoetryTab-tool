@@ -3,7 +3,7 @@ import "./App.css";
 import BookmarkBoard from "./components/BookmarkBoard";
 import SettingsPanel from "./components/SettingsPanel";
 import { useCollection } from "./hooks/useCollection";
-import { FONTNAME_LIST, THEME_NAMES, SEARCH_ENGINES, BACKGROUND_IMAGES } from "./services/constants";
+import { THEME_NAMES, SEARCH_ENGINES, BACKGROUND_IMAGES } from "./services/constants";
 import { useContentEngine } from "./hooks/useContentEngine";
 import { flattenForSearch } from "./services/collection";
 import { openUrl } from "../../platform";
@@ -192,6 +192,7 @@ export default function App() {
   const [poem, setPoem] = useState(null);
   const [poemFading, setPoemFading] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false); // 默认隐藏（诗词区留白）；S 呼出 / 云端设置常驻
+  const [openSyncSignal, setOpenSyncSignal] = useState(0); // 点击“未上传”提示时通知设置面板打开云同步 tab
   const poemTimerRef = useRef(null);
 
   useEffect(() => {
@@ -226,7 +227,7 @@ export default function App() {
 
   return (
     <ErrorBoundary>
-      <div id="app" className="custom-font" style={{ "--custom-font-name": FONTNAME_LIST[0] }}>
+      <div id="app">
       {/* 诗词（点击换一首）；poemSpace 为区域最小高度，诗词上下居中，下方内容随之整体下移 */}
       <div
         className="pc-poem-wrap"
@@ -291,20 +292,24 @@ export default function App() {
       </div>
 
       {/* 设置面板（右上角 ⚙，与搜索按钮并排） */}
-      <SettingsPanel col={col} />
+      <SettingsPanel col={col} openSyncSignal={openSyncSignal} />
 
-      {/* 保存状态徽标：失败/冲突时轻提示（conflict 需在设置面板手动选择上传/恢复；413 超限如实提示不再重试） */}
-      {(col.saveState === "error" || col.saveState === "conflict") && (
-        <div
-          className={`sync-badge${col.saveState === "conflict" ? " conflict" : ""}`}
-          title={col.error || ""}
+      {/* 手动同步状态徽标：本地有未上传修改/上传失败/云端有更新时常驻；点击打开设置 → 云同步 */}
+      {col.hasUid && (col.saveState === "dirty" || col.saveState === "error" || col.saveState === "conflict") && (
+        <button
+          type="button"
+          className={`sync-badge${col.saveState === "conflict" ? " conflict" : ""}${col.saveState === "dirty" ? " dirty" : ""}`}
+          title={(col.error ? col.error + " · " : "") + "点击打开设置 → 云同步"}
+          onClick={() => setOpenSyncSignal((n) => n + 1)}
         >
           {col.saveState === "conflict"
-            ? "云端有更新 · 本地未同步"
+            ? "云端有更新 · 本地未上传"
             : col.oversize
-              ? "数据过大 · 请导出备份并精简"
-              : "未同步 · 自动重试中"}
-        </div>
+              ? "数据过大 · 请精简后上传"
+              : col.saveState === "dirty"
+                ? "本地有未上传修改"
+                : "上传失败 · 修改仅在本机"}
+        </button>
       )}
 
       {/* 删除撤销 toast：6 秒内可一键恢复 */}

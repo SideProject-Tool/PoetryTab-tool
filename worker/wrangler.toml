@@ -1,0 +1,28 @@
+# Cloudflare Worker 运行配置（不含任何密钥；密钥通过 `wrangler secret put` 管理）
+# 部署由控制机本机执行：./deploy-web.sh（先 build 网页版 dist-web，再 wrangler deploy）
+name = "proton-collect-sync"
+main = "src/worker.js"
+compatibility_date = "2026-12-25"
+
+# sync.pathmemos.com 自定义域名（DNS 由 Cloudflare 自动管理）
+routes = [
+  { pattern = "sync.pathmemos.com", custom_domain = true }
+]
+
+# 数据存储：账号 / 主数据 / 备忘录文本 / 图标与标题代理缓存
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "proton-collect-sync"
+
+# 静态资源（网页版产物）：binding 必须显式声明，run_worker_first 保证 Worker 设置的缓存头生效
+[assets]
+directory = "../dist-web"
+binding = "ASSETS"
+run_worker_first = true
+
+# Workers Logs（保留 3 天）；通过 Cloudflare 控制台 → Worker → Logs 查看
+[observability]
+enabled = true
+
+# SYNC_TOKEN 通过 Cloudflare secret 注入，切勿写入此文件。
+# 本地部署需要环境变量 CLOUDFLARE_API_TOKEN（deploy-web.sh 从控制机 /root/.secrets.env 读取）。

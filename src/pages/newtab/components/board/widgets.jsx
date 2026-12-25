@@ -19,8 +19,9 @@ import {
 } from "react-icons/io5";
 import { openUrl, openHistoryPage, IS_EXT, getHistory } from "../../../../platform";
 import Popover from "./Popover";
+import MemoMarkdown from "./MemoMarkdown";
 import { safeUrl, genId } from "../../services/collection";
-import { TODO_TONES } from "../../services/constants";
+import { TODO_TONES, MEMO_TEXT_MAX, MEMO_HEIGHT_DEFAULT, MEMO_HEIGHT_MIN, MEMO_HEIGHT_MAX } from "../../services/constants";
 
 const PALETTE = [
   "#c96f5e", "#7b9e56", "#5e89c9", "#b0785e", "#8a6fc9", "#c95e8a", "#5eb0a5", "#c9a35e",
@@ -30,6 +31,26 @@ function paletteColor(str) {
   let h = 0;
   for (let i = 0; i < str.length; i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0;
   return PALETTE[Math.abs(h) % PALETTE.length];
+}
+
+/** 卡片背景色：只接受 #rgb / #rrggbb，统一成小写 #rrggbb；不合法则回退默认 */
+function memoBgColor(value) {
+  if (typeof value !== "string") return "";
+  const m = value.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (!m) return "";
+  let hex = m[1];
+  if (hex.length === 3) hex = hex.split("").map((c) => c + c).join("");
+  return "#" + hex.toLowerCase();
+}
+
+/** 粗略判断背景明暗：深色背景改用浅色文字，避免自定义背景后看不清 */
+function isDarkColor(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  if (!Number.isFinite(n)) return false;
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return (r * 299 + g * 587 + b * 114) / 1000 < 150;
 }
 
 /* ---------- 瓷贴 ---------- */
@@ -321,18 +342,23 @@ function enqueueIframeMount(mount) {
   (window.requestIdleCallback || ((f) => setTimeout(f, 0)))(step);
 }
 
-/** iframe 小部件卡片：操作收进 ⋯ 菜单；iframe 视口内才挂载（挂载后本页会话内不重载） */
+/** iframe 小部件卡片：操作收进 ⋯ 菜单；靠近视口才挂载、离屏较远卸载以释放内存（可逐卡保持加载） */
 const IframeWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
   const [reloadKey, setReloadKey] = useState(0);
   const [menu, setMenu] = useState(null); // {anchor} ⋯ 菜单（Popover 到 body，脱离卡片裁剪）
-  const [mounted, setMounted] = useState(false); // 首次滚入视口后保持 true，避免来回滚动反复重载
+  const [mounted, setMounted] = useState(false); // 当前是否挂载 iframe（离屏较远可卸载）
+  const [near, setNear] = useState(false); // 是否靠近视口（决定 preconnect 是否预热）
   const [hDraft, setHDraft] = useState(null); // 自定义高度草稿（字符串，Enter/失焦提交）
   const [renaming, setRenaming] = useState(false); // 标题行内编辑中
   const bodyRef = useRef(null);
   const aliveRef = useRef(true); // 卸载后作废错峰队列里残留的挂载回调
   const queuedRef = useRef(false); // 已入队待挂载，防止重复排队
+  const mountedRef = useRef(false); // 与 mounted 同步：卸载 iframe 后允许回滚到近处再挂载
+  const nearRef = useRef(false);
+  const keepAliveRef = useRef(!!widget.keepAlive);
+  keepAliveRef.current = !!widget.keepAlive;
   useEffect(() => () => { aliveRef.current = false; }, []);
-  // 预热目标站点连接：挂载即 preconnect（不等滚入），滚入时 iframe 直连已握手完毕。
+  // 预热目标站点连接：靠近视口才 preconnect，离屏卡片不预先占连接。
   // React 19 自动把 <link rel=preconnect> 提升到 <head> 并按 href 去重
   const iframeOrigin = useMemo(() => {
     const u = safeUrl(widget.url);
@@ -354,19 +380,61 @@ const IframeWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
     });
   };
 
-  /* 懒挂载：几何检测 + 滚动/缩放监听；入错峰队列逐个挂载 */
+  /* 懒挂载 + 离屏卸载：IntersectionObserver（靠近 300px 挂载、离开 1500px 卸载，形成迟滞）；挂载仍走错峰队列 */
   useEffect(() => {
-    if (mounted) return;
     const el = bodyRef.current;
     if (!el) return;
+    const queueMount = () => {
+      if (mountedRef.current || queuedRef.current) return;
+      queuedRef.current = true;
+      enqueueIframeMount(() => {
+        queuedRef.current = false;
+        if (aliveRef.current && nearRef.current) {
+          mountedRef.current = true;
+          setMounted(true);
+        }
+      });
+    };
+    const applyNear = (isNear) => {
+      if (isNear !== nearRef.current) {
+        nearRef.current = isNear;
+        setNear(isNear);
+      }
+      if (isNear) queueMount();
+    };
+    // 现代浏览器：用观察器替代滚动几何读取，避免每个 iframe 每帧 getBoundingClientRect
+    if (typeof IntersectionObserver !== "undefined") {
+      const nearObs = new IntersectionObserver(
+        (entries) => applyNear(!!entries[entries.length - 1]?.isIntersecting),
+        { rootMargin: "300px 0px 300px 0px" }
+      );
+      const farObs = new IntersectionObserver(
+        (entries) => {
+          const isFar = !entries[entries.length - 1]?.isIntersecting;
+          if (isFar && mountedRef.current && !keepAliveRef.current) {
+            mountedRef.current = false;
+            setMounted(false);
+          }
+        },
+        { rootMargin: "1500px 0px 1500px 0px" }
+      );
+      nearObs.observe(el);
+      farObs.observe(el);
+      return () => {
+        nearObs.disconnect();
+        farObs.disconnect();
+      };
+    }
+    // 老浏览器兜底：滚动/缩放几何检测
     const check = () => {
       const r = el.getBoundingClientRect();
-      if (r.top < window.innerHeight + 300 && r.bottom > -300 && !queuedRef.current) {
-        queuedRef.current = true;
-        enqueueIframeMount(() => {
-          queuedRef.current = false;
-          if (aliveRef.current) setMounted(true);
-        });
+      const vh = window.innerHeight;
+      const isNear = r.top < vh + 300 && r.bottom > -300;
+      const isFar = r.top > vh + 1500 || r.bottom < -1500;
+      applyNear(isNear);
+      if (isFar && mountedRef.current && !keepAliveRef.current) {
+        mountedRef.current = false;
+        setMounted(false);
       }
     };
     check();
@@ -376,7 +444,7 @@ const IframeWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
       window.removeEventListener("scroll", check);
       window.removeEventListener("resize", check);
     };
-  }, [mounted]);
+  }, []);
 
   const openInNewTab = () => {
     const u = safeUrl(widget.url);
@@ -385,7 +453,7 @@ const IframeWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
 
   return (
     <div className={`board-widget board-widget-iframe${menu || renaming ? " chrome-pinned" : ""}`}>
-      {iframeOrigin && <link rel="preconnect" href={iframeOrigin} />}
+      {near && iframeOrigin && <link rel="preconnect" href={iframeOrigin} />}
       <div className="board-widget-header" title="按住拖动排序" ref={dragHandle?.ref} {...(dragHandle?.props || {})}>
         {renaming ? (
           <TitleEdit initial={widget.title || ""} onCommit={commitTitle} onCancel={() => setRenaming(false)} />
@@ -452,6 +520,17 @@ const IframeWidgetBase = ({ widget, onRemove, onUpdate, dragHandle }) => {
                 <button type="button" id="iw-reload" onClick={() => { setReloadKey((k) => k + 1); setMenu(null); }}>
                   <ReloadIcon className="w-4 h-4" /> 重新加载
                 </button>
+                {onUpdate && (
+                  <button
+                    type="button"
+                    id="iw-keepalive"
+                    onClick={() => { onUpdate(widget.id, { keepAlive: !widget.keepAlive }); setMenu(null); }}
+                    title="离开视口较远时也不卸载 iframe（适合需要保留状态的动态页面）"
+                  >
+                    {widget.keepAlive && <CheckIcon className="w-4 h-4" />}
+                    {widget.keepAlive ? "保持加载（已开启）" : "保持加载"}
+                  </button>
+                )}
                 <button type="button" id="iw-open" onClick={() => { openInNewTab(); setMenu(null); }}>
                   <OpenIcon className="w-4 h-4" /> 新窗口打开
                 </button>
@@ -957,6 +1036,208 @@ const HistoryWidgetBase = ({ widget, onRemove, onUpdate, openInNewTab, dragHandl
   );
 }
 
+/** 备忘录卡片：无标题、输入区无边框，支持常用 Markdown 渲染与编辑/预览切换（上限 MEMO_TEXT_MAX）；高度/背景色可配置、内容超出卡内滚动；卡片实例/高度/背景色属于主数据手动同步 */
+const MemoWidgetBase = ({ widget, text = "", onTextChange, onRemove, onUpdate, memoSaveState, memoError, onResolveLocal, onResolveCloud, onFlush, dragHandle }) => {
+  const [menu, setMenu] = useState(null);
+  const [hDraft, setHDraft] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const previewRef = useRef(null);
+  const value = typeof text === "string" ? text : "";
+  const showEditor = editing === null ? !value.trim() : editing;
+  const conflict = memoSaveState === "conflict";
+  const saving = memoSaveState === "pending" || memoSaveState === "saving";
+  const bg = memoBgColor(widget.bg);
+  const activeBg = bg || "#fffdf8";
+  const cardStyle = bg ? { "--pt-card-bg": bg } : undefined;
+  if (bg && isDarkColor(bg)) {
+    cardStyle["--color-base-content"] = "#f7f2e8";
+    cardStyle["--bc"] = "96% 0.01 80";
+    cardStyle.color = "#f7f2e8";
+  }
+  const hNum = Number(widget.h);
+  const memoH = Number.isFinite(hNum)
+    ? Math.min(MEMO_HEIGHT_MAX, Math.max(MEMO_HEIGHT_MIN, Math.round(hNum)))
+    : MEMO_HEIGHT_DEFAULT;
+  const statusText = conflict
+    ? "云端有更新"
+    : memoSaveState === "error"
+      ? memoError || "保存失败"
+      : memoSaveState === "saving"
+        ? "保存中…"
+        : saving
+          ? "待上传"
+          : "已同步";
+  const commitH = () => {
+    setHDraft((draft) => {
+      if (draft === null) return null;
+      const n = Math.round(Number(draft));
+      if (Number.isFinite(n) && n >= MEMO_HEIGHT_MIN && n <= MEMO_HEIGHT_MAX) onUpdate(widget.id, { h: n });
+      return null;
+    });
+  };
+  const handlePreviewClick = (e) => {
+    if (e.target.closest?.("a")) return;
+    const sel = window.getSelection();
+    if (sel && sel.toString() && previewRef.current?.contains(sel.anchorNode)) return;
+    setEditing(true);
+  };
+  const handleBlur = (e) => {
+    if (onFlush) onFlush();
+    if (!value.trim()) return;
+    const card = e.currentTarget.closest(".board-widget-memo");
+    window.setTimeout(() => {
+      if (card && !card.contains(document.activeElement)) setEditing(false);
+    }, 0);
+  };
+  return (
+    <div className={`board-widget board-widget-memo${menu ? " chrome-pinned" : ""}`} style={cardStyle}>
+      <div className="board-widget-header board-memo-header" title="按住拖动排序" ref={dragHandle?.ref} {...(dragHandle?.props || {})}>
+        <span className="board-memo-grip" title="按住拖动排序" aria-hidden="true">
+          <ReorderIcon className="w-4 h-4" />
+        </span>
+        <div className="board-widget-actions">
+          <div className="widget-menu-anchor">
+            <button
+              type="button"
+              className="board-widget-action"
+              title="备忘录操作"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                const r = e.currentTarget.getBoundingClientRect();
+                setMenu(menu ? null : { anchor: { top: r.top, bottom: r.bottom, left: r.left, right: r.right } });
+              }}
+            >
+              <MoreIcon className="w-4 h-4" />
+            </button>
+            {menu && (
+              <Popover anchor={menu.anchor} onClose={() => setMenu(null)} minWidth={200}>
+                <div className="widget-menu">
+                  {onUpdate && (
+                    <>
+                      <div className="widget-menu-label">高度（像素，{MEMO_HEIGHT_MIN}-{MEMO_HEIGHT_MAX}）</div>
+                      <div className="widget-menu-heights">
+                        {[240, 420, 600, 800].map((px) => (
+                          <button
+                            key={px}
+                            type="button"
+                            className={`widget-h-chip${memoH === px ? " on" : ""}`}
+                            onClick={() => {
+                              onUpdate(widget.id, { h: px });
+                              setHDraft(null);
+                            }}
+                          >
+                            {px}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        className="widget-h-input"
+                        type="number"
+                        min={MEMO_HEIGHT_MIN}
+                        max={MEMO_HEIGHT_MAX}
+                        step={10}
+                        placeholder="自定义…"
+                        value={hDraft ?? ""}
+                        onChange={(e) => setHDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") commitH();
+                          if (e.key === "Escape") setHDraft(null);
+                        }}
+                        onBlur={commitH}
+                      />
+                      <div className="widget-menu-divider" />
+                      <div className="widget-menu-label">卡片背景</div>
+                      <div className="widget-menu-tones board-memo-bg-row">
+                        {TODO_TONES.map((t) => {
+                          const isDefault = t.value === "paper";
+                          return (
+                            <button
+                              key={t.value}
+                              type="button"
+                              className={`widget-tone${activeBg === t.bg ? " on" : ""}`}
+                              style={{ background: t.bg }}
+                              title={isDefault ? `${t.label}（默认）` : t.label}
+                              aria-label={isDefault ? `${t.label}（默认）` : t.label}
+                              onClick={() => onUpdate(widget.id, { bg: isDefault ? "" : t.bg })}
+                            />
+                          );
+                        })}
+                        <input
+                          type="color"
+                          className="board-memo-color"
+                          value={activeBg}
+                          title="自定义背景色"
+                          aria-label="自定义背景色"
+                          onChange={(e) => onUpdate(widget.id, { bg: e.target.value })}
+                        />
+                      </div>
+                      <div className="widget-menu-divider" />
+                    </>
+                  )}
+                  <button type="button" className="danger" id="mm-remove" onClick={() => { setMenu(null); onRemove(widget.id); }}>
+                    <TrashIcon className="w-4 h-4" /> 删除小部件
+                  </button>
+                </div>
+              </Popover>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="board-widget-body board-memo-body">
+        {conflict && (
+          <div className="board-memo-conflict">
+            <span>云端有更新，未静默覆盖本地文本</span>
+            <div>
+              <button type="button" onClick={() => onResolveLocal && onResolveLocal()}>以本地为准</button>
+              <button type="button" onClick={() => onResolveCloud && onResolveCloud()}>载入云端</button>
+            </div>
+          </div>
+        )}
+        {showEditor ? (
+          <textarea
+            className="board-memo-textarea"
+            value={value}
+            maxLength={MEMO_TEXT_MAX}
+            placeholder="写点什么…（内容会自动同步）"
+            spellCheck={false}
+            aria-label="备忘录"
+            autoFocus={editing === true}
+            onChange={(e) => {
+              setEditing(true);
+              onTextChange && onTextChange(widget.id, e.target.value);
+            }}
+            onBlur={handleBlur}
+          />
+        ) : (
+          <div className="board-memo-preview" ref={previewRef} onClick={handlePreviewClick}>
+            {value.trim() ? <MemoMarkdown text={value} /> : <div className="board-memo-empty">写点什么…</div>}
+          </div>
+        )}
+        <div className="board-memo-meta">
+          <span className="board-memo-meta-left">
+            <button
+              type="button"
+              className="board-memo-mode"
+              title={showEditor ? "预览 Markdown" : "编辑 Markdown"}
+              onClick={() => setEditing(!showEditor)}
+            >
+              {showEditor ? "预览" : "编辑"}
+            </button>
+            <span>{value.length} / {MEMO_TEXT_MAX}</span>
+          </span>
+          <span className={`board-memo-status${memoSaveState === "error" ? " error" : ""}`}>
+            {statusText}
+            {memoSaveState === "error" && (
+              <button type="button" className="board-memo-retry" onClick={() => onFlush && onFlush()}>重试</button>
+            )}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 /* memo 比较器忽略 dragHandle：dnd 的 attributes/listeners 每渲染都是新对象，
    但监听器按卡片 id 闭包稳定，忽略其引用变化不影响功能，可避免拖拽期全树重渲染 */
 export const GroupWidget = memo(
@@ -977,5 +1258,19 @@ export const HistoryWidget = memo(
     a.onRemove === b.onRemove &&
     a.onUpdate === b.onUpdate &&
     a.openInNewTab === b.openInNewTab
+);
+export const MemoWidget = memo(
+  MemoWidgetBase,
+  (a, b) =>
+    a.widget === b.widget &&
+    a.text === b.text &&
+    a.onTextChange === b.onTextChange &&
+    a.onRemove === b.onRemove &&
+    a.onUpdate === b.onUpdate &&
+    a.memoSaveState === b.memoSaveState &&
+    a.memoError === b.memoError &&
+    a.onResolveLocal === b.onResolveLocal &&
+    a.onResolveCloud === b.onResolveCloud &&
+    a.onFlush === b.onFlush
 );
 export { TileGrid };

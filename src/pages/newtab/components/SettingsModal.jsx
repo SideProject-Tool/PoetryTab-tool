@@ -10,7 +10,7 @@ import {
   IoArrowUndoOutline as UndoIcon,
   IoCloseOutline as CloseIcon,
 } from "react-icons/io5";
-import { SEARCH_ENGINES, SYNC_FREQ_OPTIONS, ICON_SIZE_OPTIONS, BACKGROUND_IMAGES } from "../services/constants";
+import { SEARCH_ENGINES, ICON_SIZE_OPTIONS, BACKGROUND_IMAGES } from "../services/constants";
 import { openUrl, getBrowserBookmarks, IS_EXT } from "../../../platform";
 import { parseNetscapeHtml } from "../services/bookmarks";
 import PoemLibManager from "./PoemLibManager";
@@ -100,10 +100,10 @@ function Chip({ on, onClick, children, title, disabled, style }) {
 /**
  * 设置弹窗主体（由 SettingsPanel 点击齿轮后按需懒加载；本文件不进主包）：
  * 外观（主题/搜索引擎/看板列数/诗词区留白/展示类别/页面底色/卡片显隐）
- * 云同步 / 导入与备份 / 词库管理。全部读写云端收藏数据，随看板自动保存。
+ * 云同步（主数据手动上传/下载） / 导入与备份 / 词库管理。
  */
-export default function SettingsModal({ col, onClose }) {
-  const [tab, setTab] = useState("look");
+export default function SettingsModal({ col, onClose, initialTab = "look" }) {
+  const [tab, setTab] = useState(initialTab);
   const [uidDraft, setUidDraft] = useState(null);
   const [msg, setMsg] = useState("");
   const [poemDraft, setPoemDraft] = useState(null);
@@ -123,13 +123,8 @@ export default function SettingsModal({ col, onClose }) {
     pageBgDark: "",
     bgImage: "",
     openMode: "current",
-    syncFreq: 1440,
-    syncFreqTouched: false,
     ...(col.data?.settings || {}),
   };
-  const syncFreq = SYNC_FREQ_OPTIONS.some((o) => o.value === Number(settings.syncFreq))
-    ? Number(settings.syncFreq)
-    : 1440;
   const hiddenCards = Array.isArray(settings.hiddenCards) ? settings.hiddenCards : [];
   const poemSpace = Math.max(0, Math.round(Number(settings.poemSpace) || 0));
   const colsSetting = settings.cols === "auto" || Number(settings.cols) >= 2 ? settings.cols : "auto";
@@ -149,6 +144,7 @@ export default function SettingsModal({ col, onClose }) {
     for (const w of col.data?.iframeWidgets || []) list.push({ id: "w:" + w.id, title: w.title || "小部件" });
     for (const w of col.data?.todoWidgets || []) list.push({ id: "t:" + w.id, title: w.title || "待办清单" });
     for (const w of col.data?.historyWidgets || []) list.push({ id: "h:" + w.id, title: w.title || "浏览历史" });
+    for (const w of col.data?.memoWidgets || []) list.push({ id: "m:" + w.id, title: "备忘录" });
     return list;
   }, [col.data]);
 
@@ -173,8 +169,8 @@ export default function SettingsModal({ col, onClose }) {
     col.setSettings({ cats });
   };
   const toggleHiddenCard = (id) => {
-    // 显隐走慢通道：低频且不急，5 分钟兜底/捎带/关页落库
-    col.setSettings({ hiddenCards: hiddenCards.includes(id) ? hiddenCards.filter((x) => x !== id) : [...hiddenCards, id] }, { lazy: true });
+    // 显隐修改只落本地缓存，随主数据一起等待手动上传
+    col.setSettings({ hiddenCards: hiddenCards.includes(id) ? hiddenCards.filter((x) => x !== id) : [...hiddenCards, id] });
   };
   const commitPoemSpace = () => {
     setPoemDraft((draft) => {
@@ -197,7 +193,8 @@ export default function SettingsModal({ col, onClose }) {
     if (e.key !== "Enter") return;
     const v = e.currentTarget.value.trim();
     if (!v || v === col.uid) { setUidDraft(null); return; }
-    // 切换 ID：先走退出流程（含未同步保存检查，见 sync-and-data §三），通过后到引导门以新 ID 登录
+    if (!confirmLogoutIfDirty()) return;
+    // 切换 ID：退出后到引导门以新 ID 登录；未上传的主数据/备忘录缓存按旧 uid 保留
     const r = await col.logout();
     if (!r.ok) { setMsg("✗ " + r.error); setUidDraft(null); return; }
     try { sessionStorage.setItem("gatePrefillUid", v); } catch {}
@@ -205,11 +202,54 @@ export default function SettingsModal({ col, onClose }) {
     close();
   };
 
+  /* 有本地未上传修改时退出登录前的确认（主数据/备忘录缓存按 uid 保留，但清除浏览器数据会丢） */
+  const confirmLogoutIfDirty = () => {
+    if (!col.dirty && !col.memoDirty) return true;
+    return window.confirm("本机有未上传的修改，退出后仍保留在此浏览器缓存中（清除浏览器数据会丢失）。确定退出？");
+  };
+
   const handlePull = useCallback(async () => {
     if (!col.uid) { setMsg("✗ 尚未登录"); return; }
+    if (col.dirty && !window.confirm("本机有未上传的收藏/设置修改，从云端恢复将丢弃这些本地修改（不影响备忘录文本）。确定继续？")) {
+      setMsg("已取消从云端恢复");
+      return;
+    }
     setMsg("正在从云端拉取…");
     const r = await col.reload(); // 用返回值判定成败，避免读到过期的 state 快照
     setMsg(r && r.ok ? "✓ 已从云端重新拉取" : "✗ " + ((r && r.error) || "拉取失败"));
+  }, [col]);
+
+  /* 上传到云端（唯一主数据 PUT 入口）：有未上传修改才上传；遇 409 由用户确认是否以本地覆盖 */
+  const handlePush = useCallback(async () => {
+    if (!col.uid) { setMsg("✗ 尚未登录"); return; }
+    if (col.saveState === "saving") return;
+    if (col.saveState === "conflict" && !window.confirm("云端有其他设备的更新。继续上传将用本地数据覆盖云端，确定继续？")) {
+      setMsg("已取消上传；可改用「从云端恢复」以云端为准");
+      return;
+    }
+    if (!col.dirty && col.saveState !== "conflict") {
+      setMsg("没有需要上传的修改");
+      return;
+    }
+    setMsg("正在上传…");
+    let r = await col.saveNow(col.saveState === "conflict" ? { overwrite: true } : {});
+    if (!r.ok && r.conflict) {
+      if (window.confirm("云端有更新，继续将以本地数据覆盖云端，确定继续？")) {
+        r = await col.saveNow({ overwrite: true });
+      } else {
+        setMsg("已取消上传；可改用「从云端恢复」以云端为准");
+        return;
+      }
+    }
+    setMsg(
+      r.ok
+        ? r.skipped
+         ? "没有需要上传的修改"
+          : r.pendingChanges
+            ? "✓ 已上传；本机在上传期间又有新修改，请再次上传"
+            : "✓ 已上传到云端"
+        : "✗ " + (r.error || "上传失败")
+    );
   }, [col]);
 
   /* 导入浏览器书签（扩展端 chrome.bookmarks 树；重复 URL 自动跳过） */
@@ -221,7 +261,7 @@ export default function SettingsModal({ col, onClose }) {
       const r = await col.importBookmarks(tree);
       setMsg(
         r.ok
-          ? `✓ 已导入 ${r.count} 条${r.skipped ? `，跳过 ${r.skipped} 条重复` : ""}（新分组追加在最后）${r.uploaded ? "" : "；云端暂未上传，将自动重试"}`
+          ? `✓ 已导入 ${r.count} 条${r.skipped ? `，跳过 ${r.skipped} 条重复` : ""}（新分组追加在最后）；已保存到本地，点「上传到云端」后其他设备可见`
           : "✗ " + r.error
       );
     } catch (e) {
@@ -237,7 +277,7 @@ export default function SettingsModal({ col, onClose }) {
       const text = await file.text();
       const tree = parseNetscapeHtml(text);
       const r = await col.importBookmarks(tree);
-      setMsg(r.ok ? `✓ 已从文件导入 ${r.count} 条${r.skipped ? `，跳过 ${r.skipped} 条重复` : ""}${r.uploaded ? "" : "；云端暂未上传，将自动重试"}` : "✗ " + r.error);
+      setMsg(r.ok ? `✓ 已从文件导入 ${r.count} 条${r.skipped ? `，跳过 ${r.skipped} 条重复` : ""}；已保存到本地，点「上传到云端」后其他设备可见` : "✗ " + r.error);
     } catch {
       setMsg("✗ 书签文件解析失败，请确认是浏览器导出的 HTML");
     }
@@ -246,7 +286,12 @@ export default function SettingsModal({ col, onClose }) {
   /* 导出备份（JSON 下载） */
   const handleExport = () => {
     if (!col.data) { setMsg("✗ 暂无可导出的数据"); return; }
-    const payload = { app: "poetry-tab", version: 1, exportedAt: new Date().toISOString(), data: col.data };
+    const ids = new Set((col.data.memoWidgets || []).map((w) => w.id));
+    const memoTexts = {};
+    for (const [id, text] of Object.entries(col.memoTexts || {})) {
+      if (ids.has(id)) memoTexts[id] = text;
+    }
+    const payload = { app: "poetry-tab", version: 2, exportedAt: new Date().toISOString(), data: col.data, memoTexts };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
@@ -256,16 +301,23 @@ export default function SettingsModal({ col, onClose }) {
     setMsg("✓ 备份已下载");
   };
 
-  /* 恢复备份（整份替换 + 立即上传） */
+  /* 恢复备份（只恢复本地；主数据需手动再上传，备忘录文本会自动同步） */
   const handleJsonFile = async (file) => {
     if (!file) return;
     try {
       const parsed = JSON.parse(await file.text());
       const imported = parsed && parsed.app === "poetry-tab" ? parsed.data : parsed;
       if (!imported || !Array.isArray(imported.folders)) { setMsg("✗ 不是有效的备份文件"); return; }
-      if (!window.confirm("恢复备份将整份替换当前收藏并上传云端，确定继续？")) { setMsg(""); return; }
-      const r = await col.replaceAll(imported);
-      setMsg(r.ok ? (r.uploaded ? "✓ 备份已恢复并上传" : "✓ 已恢复本地，云端上传失败将自动重试") : "✗ " + r.error);
+      if (!window.confirm("恢复备份将整份替换本地收藏/设置（不会自动上传云端）；旧备份未包含的备忘录会保留。确定继续？")) { setMsg(""); return; }
+      const memoTexts = parsed && parsed.app === "poetry-tab" && parsed.memoTexts && typeof parsed.memoTexts === "object" && !Array.isArray(parsed.memoTexts)
+        ? parsed.memoTexts
+        : undefined;
+      const r = await col.replaceAll(imported, memoTexts !== undefined ? { memoTexts } : {});
+      setMsg(
+        r.ok
+          ? `✓ 已恢复到本地${memoTexts !== undefined ? "（备忘录文本将自动同步）" : ""}；点「上传到云端」后其他设备可见`
+          : "✗ " + r.error
+      );
     } catch {
       setMsg("✗ 备份文件解析失败");
     }
@@ -273,14 +325,16 @@ export default function SettingsModal({ col, onClose }) {
 
   const saveLabel =
     col.saveState === "saving"
-      ? "保存中…"
+      ? "上传中…"
       : col.saveState === "error"
-        ? "保存失败，点按重试"
+        ? "上传失败"
         : col.saveState === "conflict"
-          ? "云端有更新，点此以本地为准"
-          : col.savedAt
-            ? `已保存 ${new Date(col.savedAt).toLocaleTimeString()}`
-            : "自动同步";
+          ? "云端有更新"
+          : col.dirty
+            ? "有未上传修改"
+            : col.savedAt
+              ? `上次上传 ${new Date(col.savedAt).toLocaleTimeString()}`
+              : "尚未上传";
 
   return (
     <div className="bf-overlay" onClick={close}>
@@ -500,8 +554,8 @@ export default function SettingsModal({ col, onClose }) {
             <>
               {col.saveState === "conflict" && (
                 <div className="settings-conflict-tip">
-                  云端有其他设备的修改，且本地有未同步的改动。请选择：
-                  「上传到云端」以本地为准，或「从云端恢复」以云端为准。
+                  云端有其他设备的更新，且本地有未上传的修改。请选择：
+                  「上传到云端」以本地覆盖云端（会先确认），或「从云端恢复」以云端为准。
                 </div>
               )}
 
@@ -524,8 +578,9 @@ export default function SettingsModal({ col, onClose }) {
 
               <button
                 className={`settings-row ${col.saveState === "saving" ? "opacity-60" : ""}`}
-                onClick={() => col.saveNow()}
+                onClick={handlePush}
                 type="button"
+                disabled={col.saveState === "saving"}
               >
                 <span className="settings-row-icon">
                   <UploadIcon className="w-5 h-5" />
@@ -558,6 +613,7 @@ export default function SettingsModal({ col, onClose }) {
               <button
                 className="settings-row"
                 onClick={async () => {
+                  if (!confirmLogoutIfDirty()) return;
                   const r = await col.logout();
                   if (r.ok) close();
                   else setMsg("✗ " + r.error);
@@ -572,17 +628,9 @@ export default function SettingsModal({ col, onClose }) {
                 <span className="settings-row-value">退出</span>
               </button>
 
-              <div className="settings-sync-hint">所有修改自动保存到云端；同一 ID 在网页版登录即可看到同一份收藏夹</div>
-
-              <Block label="启动校验频率" hint="开新标签页时超过该间隔才向云端校验一次；页面内容变化少时可拉长以复用本地缓存（改动仍实时自动保存）">
-                <div className="settings-chips">
-                  {SYNC_FREQ_OPTIONS.map((o) => (
-                    <Chip key={o.value} on={syncFreq === o.value} onClick={() => col.setSettings({ syncFreq: o.value, syncFreqTouched: true })}>
-                      {o.label}
-                    </Chip>
-                  ))}
-                </div>
-              </Block>
+              <div className="settings-sync-hint">
+                收藏、设置、卡片增删改只保存在本机：点「上传到云端」才上传，其他设备点「从云端恢复」才可见；备忘录文本自动同步。
+              </div>
             </>
           )}
 

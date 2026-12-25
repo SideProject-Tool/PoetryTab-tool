@@ -1,7 +1,7 @@
 {
   "name": "poetrytab-tool",
   "description": "Poetry-Tab - 新标签页：古诗词 · 收藏看板 · 云同步（Chrome 扩展 + 网页版）",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "scripts": {
     "pre": "wxt prepare",
     "dev": "wxt",
@@ -11,7 +11,6 @@
     "zip": "wxt zip",
     "zip:firefox": "wxt zip -b firefox",
     "zip:all": "wxt zip && wxt zip -b firefox && wxt zip -b edge",
-    "split": "node subset-zhuokai.mjs",
     "build:web": "vite build --config vite.web.config.mjs"
   },
   "devDependencies": {
@@ -21,7 +20,6 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^4.7.0",
     "@wxt-dev/module-react": "^1.1.5",
-    "cn-font-split": "^7.4.1",
     "daisyui": "^5.5.18",
     "postcss": "^8.5.6",
     "prettier": "^3.8.1",
@@ -29,7 +27,6 @@
     "react-dom": "^19.2.4",
     "react-icons": "^5.5.0",
     "sentences-bundle": "^1.0.393",
-    "subset-font": "^2.7.0",
     "tailwindcss": "^4.1.18",
     "typescript": "^5.9.3",
     "vite": "^7.3.1",

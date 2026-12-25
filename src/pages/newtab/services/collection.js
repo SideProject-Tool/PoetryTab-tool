@@ -1,6 +1,6 @@
 /**
  * 收藏数据树的纯函数操作（全部返回新引用，配合 React）。
- * 数据形状：{ folders: [ {id, title, children: [书签|子文件夹]} ], iframeWidgets, todoWidgets, historyWidgets, settings, poemLib, layout }
+ * 数据形状：{ folders: [ {id, title, children: [书签|子文件夹]} ], iframeWidgets, todoWidgets, historyWidgets, memoWidgets, settings, poemLib, layout }
  * 书签 = { id, title, url, dateAdded }
  */
 
@@ -16,8 +16,6 @@ export const SETTINGS_DEFAULTS = {
   pageBgDark: "", // 深色主题页面底色（空=主题默认）
   bgImage: "", // 页面背景图片 URL（Unsplash 预设；空=仅用页面底色）
   openMode: "current", // 点击网址的默认打开方式：current=当前标签页替换 / newTab=新标签页
-  syncFreq: 1440, // 启动校验频率（分钟）：默认 1 天，页面内容稳定时尽量复用本地缓存
-  syncFreqTouched: false, // 升级后是否手动选过启动校验频率（用于保留用户选择；旧版 10/30/60 值一次性迁移）
 };
 
 function uid(prefix) {

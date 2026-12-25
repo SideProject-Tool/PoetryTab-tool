@@ -1,5 +1,6 @@
 #!/bin/bash
 # 网页版构建 + 部署到 Cloudflare Worker（sync.pathmemos.com）
+# 直接在当前控制机执行，不依赖任何远程构建机 / ECS
 set -e
 cd "$(dirname "$0")"
 
@@ -14,15 +15,22 @@ fi
 rm -rf dist-web/icon
 cp -r public/icon dist-web/icon
 
-# 3) 同步到控制机上的 Worker 项目目录（worker.js 以本仓库为准；wrangler.toml 沿用服务器上的）
-SERVER=root@192.168.1.44
-DEST=/root/proton-collect-worker
+# 3) 本机直接部署（凭据从控制机 /root/.secrets.env 读取，不输出密钥）
+if [ -f /root/.secrets.env ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . /root/.secrets.env
+  set +a
+fi
+if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+  echo "✗ 缺少 CLOUDFLARE_API_TOKEN（应位于 /root/.secrets.env）" >&2
+  exit 1
+fi
+if ! command -v wrangler >/dev/null 2>&1; then
+  echo "✗ 未找到 wrangler（控制机需先安装 Wrangler CLI）" >&2
+  exit 1
+fi
 
-ssh $SERVER "rm -rf $DEST/public && mkdir -p $DEST/public"
-scp -r dist-web/. $SERVER:$DEST/public/
-scp worker/src/worker.js $SERVER:$DEST/src/worker.js
-
-# 4) 服务器端部署（凭据在 /root/.secrets.env）
-ssh $SERVER "bash -lc 'export PATH=/root/AgentTool/bin:\$PATH; source /root/.secrets.env 2>/dev/null; cd $DEST && wrangler deploy' 2>&1 | tail -3"
+wrangler deploy --config worker/wrangler.toml
 
 echo "网页版部署完成：https://sync.pathmemos.com"
