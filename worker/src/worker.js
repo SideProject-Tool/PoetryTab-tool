@@ -3,6 +3,7 @@
 //   pt/accounts/<uid>.json             账号记录 {v, iter, salt, authKey, createdAt}
 //   pt/data/<uid>.json                 最新数据 {savedAt, data}（唯一数据副本，无历史快照）
 //   pt/memos/<uid>.json                备忘录文本 {savedAt, texts}（独立版本/ETag，主数据手动同步它自动同步）
+//   pt/backgrounds/<uid>.bin           自定义页面背景（只保留最后一张，独立对象；客户端本机缓存）
 //   pt/favicons/v7/<domain>.bin        favicon 代理缓存（元数据存 contentType；v7 放宽页面图标解析超时，修复慢站点 data URI 图标）
 //   pt/titles/<hash>.json              网页标题代理缓存（30 天）
 //   历史快照功能已下线：pt/data/<uid>/snap-*.json 不再写入，且每次成功保存顺手清空遗留键
@@ -19,6 +20,7 @@
 const MAX_BODY = 8 * 1024 * 1024; // 8MB
 const MEMO_MAX_BODY = 1024 * 1024; // 1MB（备忘录文本对象）
 const MEMO_TEXT_MAX = 10000; // 单条备忘录最大字符数（与客户端限制一致）
+const BG_MAX_BODY = 8 * 1024 * 1024; // 8MB（自定义背景上传）
 const SESSION_TTL = 30 * 24 * 3600; // 30 天（秒）
 const CHALLENGE_TTL = 10 * 60; // 挑战有效期（秒）
 const ITER_DEFAULT = 600000; // PBKDF2 迭代次数（OWASP 推荐）
@@ -412,6 +414,46 @@ async function handleApi(request, env, url) {
       return json({ error: "conflict", savedAt: nowHead ? nowHead.savedAt : null }, 409);
     }
     return json({ ok: true, savedAt: r.savedAt });
+  }
+
+  /* 自定义页面背景：只保留最后一张。
+     PUT 上传图片（WebP/JPEG/PNG/GIF，8MB 上限），覆盖同一个 R2 对象；
+     GET 返回当前图片，客户端按主数据里的 bgImageVersion 做本地 Cache Storage 缓存，
+     版本未变化时页面刷新不再请求网络。 */
+  if (p === "/api/background" && request.method === "GET") {
+    const uid = await readSession(env, request);
+    if (!uid) return json({ error: "unauthorized" }, 401);
+    const obj = await env.BUCKET.get(`pt/backgrounds/${uid}.bin`);
+    if (!obj) return json({ error: "background not found" }, 404);
+    const contentType = (obj.customMetadata && obj.customMetadata.contentType) || "image/webp";
+    return new Response(obj.body, {
+      headers: {
+        "Content-Type": contentType,
+        "Cache-Control": "private, no-store",
+        ...CORS_HEADERS,
+      },
+    });
+  }
+  if (p === "/api/background" && request.method === "PUT") {
+    const uid = await readSession(env, request);
+    if (!uid) return json({ error: "unauthorized" }, 401);
+    if (Number(request.headers.get("Content-Length") || 0) > BG_MAX_BODY) {
+      return json({ error: "background too large (8MB max)" }, 413);
+    }
+    const buf = await request.arrayBuffer();
+    if (!buf.byteLength || buf.byteLength > BG_MAX_BODY) {
+      return json({ error: buf.byteLength ? "background too large (8MB max)" : "empty background" }, buf.byteLength ? 413 : 400);
+    }
+    const sniffed = sniffImageType(buf);
+    if (!["image/webp", "image/jpeg", "image/png", "image/gif"].includes(sniffed)) {
+      return json({ error: "unsupported image type" }, 415);
+    }
+    const savedAt = new Date(Math.max(Date.now(), Date.parse(lastIssuedSavedAt || 0) + 1)).toISOString();
+    lastIssuedSavedAt = savedAt;
+    await env.BUCKET.put(`pt/backgrounds/${uid}.bin`, buf, {
+      customMetadata: { contentType: sniffed, savedAt },
+    });
+    return json({ ok: true, savedAt, contentType: sniffed });
   }
 
   /* favicon 代理：/api/favicon?domain=example.com

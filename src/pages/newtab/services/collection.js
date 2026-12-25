@@ -12,9 +12,12 @@ export const SETTINGS_DEFAULTS = {
   iconSize: "medium", // 磁贴图标大小档位：small/medium/large/xlarge
   hiddenCards: [],
   poemSpace: 0, // 诗词区最小高度（像素，0=自然高度）；诗词在区域内垂直居中，下方内容随之整体下移
+  poemFontSize: 27, // 诗词标题字号（像素，18-48）
+  poemColor: "", // 诗词文字颜色；首次加载按主题初始化，之后由用户自定义
   pageBgLight: "", // 浅色主题页面底色（#RGB/#RRGGBB，空=主题默认）
   pageBgDark: "", // 深色主题页面底色（空=主题默认）
-  bgImage: "", // 页面背景图片 URL（Unsplash 预设；空=仅用页面底色）
+  bgImage: "", // 页面背景：Unsplash 预设 URL / "custom" / ""（空=仅用页面底色）
+  bgImageVersion: "", // 自定义背景的云端版本；图片存 R2，主数据只记版本
   openMode: "current", // 点击网址的默认打开方式：current=当前标签页替换 / newTab=新标签页
 };
 

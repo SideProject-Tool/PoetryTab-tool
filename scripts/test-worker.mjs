@@ -1,4 +1,4 @@
-/* Worker 本地自测：内存 R2 mock 跑全接口（注册/登录/防枚举/ETag/CAS/主数据与备忘录/快照清零/favicon/CORS）。
+/* Worker 本地自测：内存 R2 mock 跑全接口（注册/登录/防枚举/ETag/CAS/主数据与备忘录/自定义背景/快照清零/favicon/CORS）。
    用法：node scripts/test-worker.mjs  （不碰线上，R2/fetch 均为本地模拟） */
 import worker from "../worker/src/worker.js";
 
@@ -224,6 +224,36 @@ r = await callApi("/memos", { method: "PUT", headers: { "Content-Type": "applica
 check("备忘录无会话 401", r.status === 401, r.status);
 r = await callApi("/memos", { method: "PUT", headers: { ...H, "X-Base-SavedAt": memoPut2.savedAt }, body: JSON.stringify({ texts: { mm_1: "x".repeat(1024 * 1024) } }) });
 check("备忘录请求体超 1MB 413", r.status === 413, r.status);
+
+console.log("— 自定义背景 —");
+const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x10, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38]);
+const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+const BGH = { ...H, "Content-Type": "image/webp" };
+r = await callApi("/background");
+check("背景无会话 401", r.status === 401, r.status);
+r = await callApi("/background", { method: "PUT", headers: { "Content-Type": "image/webp" }, body: webpBytes });
+check("背景上传无会话 401", r.status === 401, r.status);
+r = await callApi("/background", { headers: H });
+check("无自定义背景 404", r.status === 404, r.status);
+r = await callApi("/background", { method: "PUT", headers: BGH, body: webpBytes });
+const bgPut1 = await r.json();
+check("背景上传成功并返回版本", r.status === 200 && bgPut1.savedAt && bgPut1.contentType === "image/webp", r.status + JSON.stringify(bgPut1));
+r = await callApi("/background", { headers: H });
+const bgFirst = new Uint8Array(await r.arrayBuffer());
+check("背景读取成功且内容类型正确", r.status === 200 && r.headers.get("Content-Type") === "image/webp" && bgFirst.length === webpBytes.length && bgFirst[0] === 0x52, r.status);
+check("背景响应不进浏览器 HTTP 缓存（由客户端 Cache Storage 管理）", (r.headers.get("Cache-Control") || "").includes("no-store"), r.headers.get("Cache-Control"));
+r = await callApi("/background", { method: "PUT", headers: BGH, body: jpegBytes });
+const bgPut2 = await r.json();
+check("背景覆盖只保留最后一张", r.status === 200 && bgPut2.savedAt && bgPut2.savedAt !== bgPut1.savedAt && bgPut2.contentType === "image/jpeg", r.status + JSON.stringify(bgPut2));
+r = await callApi("/background", { headers: H });
+const bgSecond = new Uint8Array(await r.arrayBuffer());
+check("覆盖后读取到新图片", r.status === 200 && r.headers.get("Content-Type") === "image/jpeg" && bgSecond[0] === 0xff && bgSecond.length === jpegBytes.length, r.status);
+r = await callApi("/background", { method: "PUT", headers: { ...H, "Content-Type": "image/svg+xml" }, body: new TextEncoder().encode("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>") });
+check("背景拒绝 SVG", r.status === 415, r.status);
+r = await callApi("/background", { method: "PUT", headers: BGH, body: new Uint8Array() });
+check("背景拒绝空文件", r.status === 400, r.status);
+r = await callApi("/background", { method: "PUT", headers: BGH, body: new Uint8Array(8 * 1024 * 1024 + 1) });
+check("背景超过 8MB 413", r.status === 413, r.status);
 
 console.log("— favicon 代理 —");
 globalThis.fetch = async (up) => {

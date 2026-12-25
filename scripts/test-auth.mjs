@@ -1,4 +1,4 @@
-/* 新用户体系协议自测：注册 → 挑战登录 → 错误密码 → 数据读写 → 越权拒绝 */
+/* 新用户体系协议自测：注册 → 挑战登录 → 错误密码 → 数据读写 → 自定义背景 → 越权拒绝 */
 const BASE = "https://sync.pathmemos.com";
 const enc = new TextEncoder();
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -74,6 +74,21 @@ check("过期 base 409", r.status === 409 && !!(conflictBody && conflictBody.sav
 const cur = await (await fetch(BASE + "/api/data", { headers: { Authorization: `Bearer ${session}` } })).json();
 r = await putData(cur.savedAt);
 check("正确 base 保存", r.status === 200);
+
+// 7c. 自定义背景：上传/读取/无会话拒绝
+const bgBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x10, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38]);
+r = await fetch(BASE + "/api/background", {
+  method: "PUT",
+  headers: { Authorization: `Bearer ${session}`, "Content-Type": "image/webp" },
+  body: bgBytes,
+});
+const bgPut = r.status === 200 ? await r.json() : null;
+check("自定义背景上传", r.status === 200 && !!(bgPut && bgPut.savedAt), JSON.stringify(bgPut));
+r = await fetch(BASE + "/api/background", { headers: { Authorization: `Bearer ${session2}` } });
+const bgRead = r.status === 200 ? new Uint8Array(await r.arrayBuffer()) : null;
+check("自定义背景读取", r.status === 200 && (r.headers.get("Content-Type") || "").startsWith("image/webp") && bgRead && bgRead.length === bgBytes.length);
+r = await fetch(BASE + "/api/background");
+check("自定义背景无会话 401", r.status === 401);
 
 // 8. 无会话/伪造会话被拒
 r = await fetch(BASE + "/api/data");

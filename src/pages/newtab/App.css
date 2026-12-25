@@ -7,15 +7,18 @@
 
 :root {
   --pt-bg-veil: rgba(255, 255, 255, 0.42);
-  --pt-bg-text-shadow: 0 1px 12px rgba(255, 255, 255, 0.55);
+  --pt-bg-text-shadow: 0 1px 2px rgba(255, 255, 255, 0.95), 0 0 16px rgba(255, 255, 255, 0.8);
 }
 html[data-theme="halloween"] {
   --pt-bg-veil: rgba(8, 10, 14, 0.5);
-  --pt-bg-text-shadow: 0 2px 14px rgba(0, 0, 0, 0.55);
+  --pt-bg-text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), 0 0 16px rgba(0, 0, 0, 0.8);
 }
 html[data-bg-image="1"] #pc-poem,
 html[data-bg-image="1"] .pc-poem-hint {
   text-shadow: var(--pt-bg-text-shadow);
+}
+html[data-bg-image="1"] .pc-poem-hint {
+  opacity: 0.65;
 }
 
 .settings-container {
@@ -184,6 +187,63 @@ html[data-bg-image="1"] .pc-poem-hint {
   gap: 0.4rem;
 }
 
+.settings-range-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 2rem;
+}
+.settings-range {
+  flex: 1 1 auto;
+  min-width: 0;
+  accent-color: var(--color-primary);
+  cursor: pointer;
+}
+.settings-range-value {
+  flex: 0 0 3.2rem;
+  text-align: right;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in oklab, var(--color-base-content) 62%, transparent);
+}
+.settings-range-reset {
+  flex: 0 0 auto;
+  border: none;
+  border-radius: 0.35rem;
+  background: transparent;
+  color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
+  font-size: 0.7rem;
+  cursor: pointer;
+  padding: 0.2rem 0.35rem;
+}
+.settings-range-reset:hover:not(:disabled) {
+  color: var(--color-primary);
+  background: color-mix(in oklab, var(--color-base-content) 8%, transparent);
+}
+.settings-range-reset:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.settings-poem-color {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.settings-poem-color-input {
+  width: 2.4rem;
+  height: 2.2rem;
+  padding: 0.15rem;
+  border: 1px solid color-mix(in oklab, var(--color-base-content) 16%, transparent);
+  border-radius: 0.55rem;
+  background: transparent;
+  cursor: pointer;
+}
+.settings-poem-color-value {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in oklab, var(--color-base-content) 62%, transparent);
+}
+
 .settings-pill {
   padding: 0.4rem 0.8rem;
   border: 1px solid color-mix(in oklab, var(--color-base-content) 16%, transparent);
@@ -310,6 +370,10 @@ html[data-bg-image="1"] .pc-poem-hint {
 .settings-bg-thumb:hover {
   transform: translateY(-1px);
 }
+.settings-bg-thumb:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
 
 .settings-bg-thumb.on {
   box-shadow: 0 0 0 2px var(--color-base-100), 0 0 0 4px var(--color-primary);
@@ -321,6 +385,47 @@ html[data-bg-image="1"] .pc-poem-hint {
   color: var(--color-base-content);
   background: var(--color-base-200);
   font-size: 0.72rem;
+}
+.settings-bg-thumb.custom {
+  display: grid;
+  place-items: center;
+  color: var(--color-base-content);
+  background-color: color-mix(in oklab, var(--color-base-200) 82%, transparent);
+  border-style: dashed;
+}
+.settings-bg-thumb.custom.has-image {
+  border-style: solid;
+}
+.settings-bg-upload-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  font-size: 0.65rem;
+  opacity: 0.72;
+}
+.settings-bg-upload-placeholder svg {
+  width: 1.05rem;
+  height: 1.05rem;
+}
+.settings-bg-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.55rem;
+}
+.settings-bg-actions .ms-btn {
+  min-height: 34px;
+  padding: 0 0.65rem;
+  font-size: 0.72rem;
+}
+.settings-bg-msg {
+  font-size: 0.68rem;
+  color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
+}
+.settings-bg-msg.error {
+  color: oklch(0.62 0.21 25);
 }
 
 .settings-bg-label {
@@ -1919,13 +2024,16 @@ html[data-bg-image="1"] .pc-poem-hint {
 #pc-poem {
   max-width: min(86vw, 62ch);
   margin: 0 auto;
-  font-size: 1.7rem;
+  font-family: "STKaiti", "KaiTi", "Kaiti SC", "KaiTi_GB2312", "STXingkai", "Xingkai SC", "STZhongsong", "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", serif;
+  font-size: 27px;
+  font-weight: 700;
+  font-synthesis: weight;
   line-height: 1.6;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.08em;
+  -webkit-text-stroke: 0.2px currentColor;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  opacity: 0.9;
   transition: opacity 0.25s;
 }
 #pc-poem.fading { opacity: 0; }
@@ -2329,7 +2437,10 @@ html[data-bg-image="1"] .pc-poem-hint {
   margin-bottom: 0;
 }
 .board-memo-markdown p {
-  margin: 0.35rem 0;
+  margin: 0;
+}
+.board-memo-markdown .md-blank-line {
+  height: 1.55em;
 }
 .board-memo-markdown h1,
 .board-memo-markdown h2,

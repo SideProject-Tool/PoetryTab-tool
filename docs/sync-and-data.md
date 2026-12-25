@@ -141,6 +141,8 @@
 | `PUT /api/data` | 会话 | — | ≤8MB 请求体，超限 **413**；`X-Base-SavedAt` 乐观锁（R2 CAS 原子）；客户端仅手动上传调用 |
 | `GET /api/memos` | 会话 | — | 备忘录文本：返回 `{savedAt, texts}`；支持 `If-None-Match` → 304（304 只做 R2 `head()`，不读正文） |
 | `PUT /api/memos` | 会话 | — | ≤1MB 请求体；`texts` 为 id→字符串映射，单条 ≤10000 字符；`X-Base-SavedAt` 乐观锁；返回 `{ok, savedAt}` |
+| `GET /api/background` | 会话 | — | 自定义页面背景图片：返回当前图片（每账号只保留最后一张）；`Cache-Control: private, no-store`，客户端按 `bgImageVersion` 写入 Cache Storage；无图 404 |
+| `PUT /api/background` | 会话 | — | 上传自定义背景（WebP/JPEG/PNG/GIF，≤8MB；按文件头识别并拒绝 SVG），覆盖同一 R2 对象，返回 `{ok, savedAt, contentType}`；只保留最后一张，不保留历史 |
 | `GET /api/favicon?domain=&p=` | 无 | 600 | 图标代理：并发请求站点 `/favicon.ico`、Google s2(128)、DDG 取先到可用图片，均失败再扫描书签目标页面（`p` 为页面路径）的 `<link rel=icon>` / apple-touch-icon（含 `data:image` 内联 SVG/PNG）；主力图标最大边 <64px 时再读页面声明，尝试升级为 SVG / 大图；使用浏览器 UA 并按文件头识别图片；R2 缓存 30 天（v7 前缀，带页面路径哈希）；浏览器缓存命中 30 天、404 负缓存 1 天；`refresh=1` 绕过缓存强制重抓并返回 no-store。仅管理工作台手动刷新时调用，页面打开不自动请求 |
 | `GET /api/title?url=` | 无 | 120 | 网页标题代理：读前 256KB、10s 超时、R2 缓存 30 天；浏览器缓存命中 7 天、404 负缓存 1 天；添加书签未填标题时单次请求 |
 | `GET /api/health` | 无 | — | 存活探测（仅发版脚本使用） |
@@ -149,9 +151,11 @@
 - `pt/accounts/<uid>.json`：账号 `{v, iter, salt, authKey, createdAt}`
 - `pt/data/<uid>.json`：主数据 `{savedAt, data}`
 - `pt/memos/<uid>.json`：备忘录文本 `{savedAt, texts}`
+- `pt/backgrounds/<uid>.bin`：自定义页面背景图片（只保留最后一张；contentType/savedAt 存 customMetadata）
 - `pt/favicons/v7/...`、`pt/titles/...`：代理缓存
 
 备忘录对象写入时在 R2 `customMetadata.savedAt` 记录版本，GET 的 304 判定只读元数据。
+自定义背景对象只存图片本体，版本记录在主数据 `settings.bgImageVersion`；客户端按 uid+版本写入 Cache Storage，版本未变化时刷新不请求网络；上传覆盖同一对象，不保留历史版本。图片上传成功后主数据仍按手动同步，其他设备需要先恢复/同步主数据拿到版本号，再按需下载图片。
 
 ## 六、数据结构（云端 `pt/data/<uid>.json` 的 `data` 字段）
 
@@ -183,7 +187,7 @@
 - 结构：`{ savedAt, texts: { [memoWidgetId]: string } }`；不含卡片实例/高度/背景色/布局/显隐
 - 只接受字符串值；单条文本 ≤10000 字符；整个对象请求体 ≤1MB（超出 413）；空对象/空字符串合法
 - 删除主数据里的备忘录卡片后，快速对象中对应文本可保留为孤儿（不在 UI 显示、不参与备份导出；体积上限仍受 1MB 约束）
-- 备份：导出 JSON `{app, version: 2, exportedAt, data, memoTexts}`，`memoTexts` 仅包含当前 `memoWidgets` 中存在的卡片文本；恢复备份时若备份带 `memoTexts` 则替换本地备忘录文本并自动尝试上传，若旧备份（version 1，无 `memoTexts`/`memoWidgets`）则**保留现有备忘录卡片与文本**，其余主数据按备份替换（布局以备份为准，保留的备忘录卡片会按归一化规则补入）；恢复备份不自动上传主数据
+- 备份：导出 JSON `{app, version: 2, exportedAt, data, memoTexts}`，`memoTexts` 仅包含当前 `memoWidgets` 中存在的卡片文本；恢复备份时若备份带 `memoTexts` 则替换本地备忘录文本并自动尝试上传，若旧备份（version 1，无 `memoTexts`/`memoWidgets`）则**保留现有备忘录卡片与文本**，其余主数据按备份替换（布局以备份为准，保留的备忘录卡片会按归一化规则补入）；恢复备份不自动上传主数据。备份只含 `settings.bgImageVersion` 等元数据，**不含自定义背景图片二进制**；同账号云端对象仍可用，跨账号恢复需重新上传背景
 
 ### poemLib（用户词库）
 
@@ -206,8 +210,11 @@
 | `iconSize` | `"medium"` | 分组磁贴图标大小：`small`（小）/ `medium`（中）/ `large`（大）/ `xlarge`（特大）；卡片变窄时自动收窄 |
 | `openMode` | `"current"` | 点击网址默认打开方式：`current`=当前标签页替换 / `newTab`=新标签页（Ctrl/⌘+点击、中键、Ctrl/⌘+Enter 始终强制新标签页） |
 | `poemSpace` | `0` | 0-600（px，0 = 自然高度，诗词区内垂直居中） |
+| `poemFontSize` | `27` | 诗词标题字号（px，18-48；设置中滑块调节，随账号同步） |
+| `poemColor` | `""`（首次加载按主题初始化） | 诗词文字颜色（`#RGB`/`#RRGGBB`）；首次加载按当前主题给初始值（浅色 `#2d2a26` / 深色 `#f5f0e8`），之后由用户自定义且不随主题变化 |
 | `pageBgLight` / `pageBgDark` | `""` | `#RGB`/`#RRGGBB`（空 = 主题默认；浅色/深色主题各自独立配色） |
-| `bgImage` | `""` | 背景图片 URL（仅允许背景预设列表中的 Unsplash URL；空 = 只用页面底色。图片本身由浏览器下载并缓存，不同步到云端） |
+| `bgImage` | `""` | 页面背景：Unsplash 预设 URL / `"custom"` / `""`（空 = 只用页面底色）。`"custom"` 时图片从 `pt/backgrounds/<uid>.bin` 读取，主数据只记版本号 |
+| `bgImageVersion` | `""` | 自定义背景的云端版本（`savedAt`）；即使当前选择的是预设/无图片也保留，用于再次选择上次上传的自定义背景。`bgImage` 为 `"custom"` 但版本为空时归一为空背景 |
 | `hiddenCards` | `[]` | 隐藏的卡片 id（`"f:xxx"` / `"w:xxx"` / `"t:xxx"` / `"h:xxx"` / `"m:xxx"`） |
 | `syncFreq` / `syncFreqTouched` | 旧字段 | **已废弃并忽略**：主数据完全手动同步；旧数据中的值保留但不再影响行为，归一后也不再写回新行为 |
 
@@ -233,7 +240,7 @@
 - **iframe 跨标签页缓存只依赖浏览器原生 HTTP 缓存**（扩展不新增站点权限、不做代理）；目标站点发送 no-cache 时每次新标签仍会重新加载。iframe 离开视口较远后卸载以降低内存，滚回时可能显示占位或重新加载；勾选「保持加载」的卡片不卸载。
 - localStorage 约 5MB；超出时主数据/备忘录缓存自动改落 IndexedDB。IndexedDB 也不可用时仅内存持有，重启后丢失未上传现场。
 - 会话令牌不可吊销、无改密码
-- 单份主数据 ≤8MB（请求体）；客户端不做预检，超限按 §二「413」行为处理；备忘录对象 ≤1MB、单条文本 ≤10000 字符
+- 单份主数据 ≤8MB（请求体）；客户端不做预检，超限按 §二「413」行为处理；备忘录对象 ≤1MB、单条文本 ≤10000 字符；自定义背景 ≤8MB（按文件头识别 WebP/JPEG/PNG/GIF，拒绝 SVG）
 - favicon/title 代理对任意公网站点抓取（仅读 title 标签 / 图标，不执行内容）；私有网络地址经 Cloudflare 边缘不可达，手动刷新图标时改由浏览器直连兜底；图标抓取失败时保留已有图标（没有则字母）；手动抓取/上传的图标会存入书签数据，随账号同步并占用数据体积；代理缓存无总量上限（写入速率受每 IP 限流约束，个人规模存量可忽略；如需硬上界，可在部署机为 `pt/favicons/`、`pt/titles/` 前缀配置 R2 lifecycle 过期规则，零代码）
 - 跨 isolate 同毫秒写入理论上可能产生重复 savedAt（ETag 碰撞 → 一次陈旧 304）；CAS 保证数据不被覆盖，概率极低
 - 书签磁贴的图标在手动抓取时走代理缓存（R2 30 天）；保存到书签的图标不随源站变化，直到再次手动刷新

@@ -42,8 +42,9 @@ src/pages/newtab/
     PoemLibManager.jsx    词库管理面板（分类切换 + 表格增删改 + 搜索分页；内置删=隐藏可恢复、改=覆盖）
     board/
       layoutEngine.js     布局纯函数：v2 列式归一、v1→v2 迁移、槽位↔显示列换算
-      widgets.jsx         卡片部件（memo 化）：分组卡（子分组标签并入标题行并可直接拖拽排序、已保存图标圆角展示）/ iframe 卡（⋯ 菜单、懒挂载、离屏卸载、标题栏悬停浮现、可逐卡保持加载）/ 待办清单卡（无标题、未做/已做页签、操作悬停浮现、悬停 + 弹窗新增、卡片底色预设、行内编辑、卡内把手拖拽）/ 浏览历史卡（仅扩展版，本机 chrome.history 实时查询）/ 备忘录卡（无标题、输入区无边框、支持 Markdown 编辑/预览、高度与背景色可配置、卡内滚动隐藏滚动条、字数、同步状态、冲突选择）
-      MemoMarkdown.jsx    备忘录 Markdown 安全渲染：常用 Markdown 子集，输出 React 元素（不用 dangerouslySetInnerHTML），原始 HTML 按文字显示
+      widgets.jsx         卡片部件（memo 化）：分组卡（子分组标签并入标题行并可直接拖拽排序、已保存图标圆角展示）/ iframe 卡（⋯ 菜单、懒挂载、离屏卸载、标题栏悬停浮现、可逐卡保持加载）/ 待办清单卡（无标题、未做/已做页签、操作悬停浮现、悬停 + 弹窗新增、卡片底色预设、行内编辑、卡内把手拖拽）/ 浏览历史卡（仅扩展版，本机 chrome.history 实时查询）/ 备忘录卡（无标题、输入区无边框、支持 Markdown 编辑/预览与快捷键、高度与背景色可配置、卡内滚动隐藏滚动条、字数、同步状态、冲突选择）
+      MemoMarkdown.jsx    备忘录 Markdown 安全渲染：常用 Markdown 子集，保留正文空白行，输出 React 元素（不用 dangerouslySetInnerHTML），原始 HTML 按文字显示
+      memoFormat.js       备忘录快捷键选区格式化纯函数：加粗/斜体/代码/删除线/链接/列表/引用，计算替换区间与恢复选区
       ManageSheet.jsx     卡片管理工作台：左树右列表（收录 / 批量 / 搜索 / 上下移按钮排序 / 批量移动 / 自动取名 / 手动上传、清除、重新抓取与按分组刷新图标）
       FolderBrowser.jsx   子分组浏览浮层（面包屑 + 磁贴）
       Popover.jsx         锚点定位浮层（⋯ 菜单等，portal 渲染、防裁剪防遮挡；实测内容尺寸定位与翻转，不用估算高度）
@@ -56,6 +57,7 @@ src/pages/newtab/
     bookmarks.js          书签导入（Netscape HTML 解析、去重合并）
     contentEngine.js      诗词源（12 分类按需 chunk + 用户词库合并）
     localCache.js         本地缓存适配：localStorage 快读 + IndexedDB 大容量兜底，按 uid 分槽（主数据 / 备忘录文本）
+    background.js         页面背景：内置图/缩略图/自定义背景 Cache Storage 缓存、本机图片压缩、自定义背景上传与版本缓存
     meta.js               网页标题代理客户端
     constants.js          端点 / 引擎 / 主题常量
 worker/src/worker.js       同步 API 全部实现（部署源）
@@ -121,12 +123,12 @@ worker/wrangler.toml       Worker 运行配置（不含密钥，随仓库维护�
 | 本地缓存按 uid 分槽：localStorage 快读 + IndexedDB 兜底 | localCache.js / useCollection | 大数据（>5MB）也能离线打开直接展示，不会因配额静默丢缓存 |
 | `content-visibility: auto` | .board-card CSS | 视口外卡片跳过渲染 |
 | iframe 懒挂载（滚入 ±300px 才加载）+ 挂载错峰（多部件逐个拉起）+ 离屏卸载 | IframeWidget | 首屏只加载可见部件；长时间滚动多个 iframe 不再累积内存 |
-| 不打包、不预加载 webfont，直接使用浏览器系统字体 | Tailwind preflight（App.css） | 首屏少约 2.3MB 字体资源，避免字体缺字与源文件依赖 |
+| 不打包、不预加载 webfont，直接使用浏览器系统字体；诗词标题使用系统楷体/宋体字体栈并加粗 | Tailwind preflight（App.css） | 首屏少约 2.3MB 字体资源，避免字体缺字与源文件依赖；标题有书法感又不增加网络请求 |
 | 拖拽直接改样式 + 相等性守卫 | BookmarkBoard | 拖拽零渲染风暴 |
 | GET 带 ETag → 304 | useCollection + worker | 开新标签页未变化时零流量 |
 | 静态资产 immutable 一年缓存 | worker | 冷启动免回源 |
 | HTML no-store | worker | 发版即时生效 |
-| 背景图片下载后写入 Cache Storage | App.jsx | 切换/重开新标签页直接读本地缓存，不重复下载，也不占 Worker |
+| 内置/自定义背景与设置缩略图写入 Cache Storage | background.js / App.jsx / SettingsModal | 版本未变化时切换/重开/刷新不重复下载；自定义背景只占一个 R2 对象 |
 | 诗词分类按需 chunk | contentEngine.js | 只加载启用的分类 |
 | 词库修改=隐藏+覆盖（不动内置语料） | poemLib（collection.js） | 内置语料包升级不丢用户修改；rev 单调递增驱动轮播重洗，免全量比对 |
 | 低频界面懒加载（设置弹窗/搜索浮层/管理工作台/子分组浏览） | React.lazy 拆 chunk | 主包瘦身约三成，新标签页首帧更快；点开对应功能才有一次性加载 |
@@ -139,7 +141,7 @@ worker/wrangler.toml       Worker 运行配置（不含密钥，随仓库维护�
 ## 五、Worker 与存储
 
 - Worker 名 `proton-collect-sync`，自定义域 sync.pathmemos.com；`worker/wrangler.toml` 已入库（运行配置，不含密钥），兼容日期以该文件为准
-- R2 键布局：`pt/accounts/<uid>.json`（账号）、`pt/data/<uid>.json`（最新主数据）、`pt/memos/<uid>.json`（备忘录文本）、`pt/favicons/v7/<domain>[@<path-hash>].bin`、`pt/titles/<hash>.json`
+- R2 键布局：`pt/accounts/<uid>.json`（账号）、`pt/data/<uid>.json`（最新主数据）、`pt/memos/<uid>.json`（备忘录文本）、`pt/backgrounds/<uid>.bin`（自定义背景，每账号一张）、`pt/favicons/v7/<domain>[@<path-hash>].bin`、`pt/titles/<hash>.json`
 - 绑定：`BUCKET`(R2)、`ASSETS`(静态资产，**必须显式 binding 且 run_worker_first=true**——缺省不注入 env.ASSETS、资产直出绕过 Worker，详见 AGENTS 部署节)、`SYNC_TOKEN`(云端 secret，会话/挑战签名)
 - 静态资产：Worker 托管 dist-web；`/assets/*` 一年 immutable，HTML no-store
 - 本地全量自测：`node scripts/test-worker.mjs`（内存 R2 模拟）；线上冒烟：`node scripts/test-auth.mjs`

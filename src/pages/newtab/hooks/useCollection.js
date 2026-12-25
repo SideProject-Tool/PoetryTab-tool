@@ -7,6 +7,10 @@ import {
   MEMO_TEXT_MAX,
   MEMO_HEIGHT_MIN,
   MEMO_HEIGHT_MAX,
+  POEM_FONT_SIZE_DEFAULT,
+  POEM_FONT_SIZE_MIN,
+  POEM_FONT_SIZE_MAX,
+  defaultPoemColor,
 } from "../services/constants";
 import {
   addChildToFolder,
@@ -26,6 +30,11 @@ import {
 } from "../services/collection";
 import { countLinks, mergeImportedTree } from "../services/bookmarks";
 import { readCacheLocal, writeCache as writeLocalCache, readCacheIdb } from "../services/localCache";
+import {
+  fileToBackgroundBlob,
+  uploadBackgroundImage,
+  primeCustomBackground,
+} from "../services/background";
 
 /*
  * 用户体系与云同步
@@ -1195,6 +1204,43 @@ export function useCollection() {
   const setLayout = useCallback((layout) => mutate((d) => ({ ...d, layout })), [mutate]);
   const setSettings = useCallback((patch) => mutate((d) => ({ ...d, settings: { ...SETTINGS_DEFAULTS, ...d.settings, ...patch } })), [mutate]);
 
+  /** 上传自定义页面背景：图片进 R2（只保留最后一张），主数据只记版本号；成功后本机缓存新图 */
+  const uploadBackground = useCallback(async (file) => {
+    if (!sessionRef.current || !uidRef.current) return { ok: false, error: "尚未登录" };
+    const session = sessionRef.current;
+    const uid = uidRef.current;
+    let blob;
+    try {
+      blob = await fileToBackgroundBlob(file);
+    } catch (e) {
+      const code = e && e.message;
+      const error =
+        code === "not-image" ? "请选择图片文件" :
+        code === "too-large" ? "图片过大（原图需小于 20MB，压缩后需小于 8MB）" :
+        code === "decode" ? "图片读取失败，请换一张图片" :
+        code === "encode" ? "图片处理失败，请换一张图片" :
+        code === "empty" ? "图片为空" :
+        "背景处理失败";
+      return { ok: false, error };
+    }
+    const r = await uploadBackgroundImage(session, blob);
+    if (sessionRef.current !== session || uidRef.current !== uid) return { ok: false, error: "会话已变更，请重试" };
+    if (!r.ok) {
+      const error =
+        r.status === 401 ? "登录已失效，请重新登录" :
+        r.error === "unsupported image type" ? "不支持该图片格式" :
+        r.error === "background too large (8MB max)" ? "背景过大（上限 8MB）" :
+        r.error || "背景上传失败";
+      return { ok: false, error };
+    }
+    await primeCustomBackground(uid, r.savedAt, blob);
+    mutate((d) => ({
+      ...d,
+      settings: { ...SETTINGS_DEFAULTS, ...d.settings, bgImage: "custom", bgImageVersion: r.savedAt },
+    }));
+    return { ok: true, savedAt: r.savedAt };
+  }, [mutate]);
+
   /* ---------- 词库（poemLib）：增删改只写本地缓存，手动上传 ---------- */
   const addPoem = useCallback((entry) => mutate((d) => addCustomPoem(d, entry)), [mutate]);
   const updatePoem = useCallback((uuid, patch) => mutate((d) => updatePoemEntry(d, uuid, patch)), [mutate]);
@@ -1202,7 +1248,7 @@ export function useCollection() {
   const setPoemHidden = useCallback((uuid, hidden) => mutate((d) => setPoemHiddenSvc(d, uuid, hidden)), [mutate]);
 
   return {
-    uid, hasUid, data, status, error, saveState, savedAt, oversize, dirty,
+    uid, session, hasUid, data, status, error, saveState, savedAt, oversize, dirty,
     login, register, reload, saveNow, logout,
     replaceAll, importBookmarks,
     addItem, addItems, addFolder, renameNode, updateNode, removeNode, reorderNode, moveNodesTo, moveNode,
@@ -1212,7 +1258,7 @@ export function useCollection() {
     addMemo, removeMemo, updateMemo,
     memoTexts, memoSaveState, memoError, memoDirty, updateMemoText,
     resolveMemoConflictLocal, resolveMemoConflictCloud, flushMemoNow: flushMemo,
-    setLayout, setSettings,
+    setLayout, setSettings, uploadBackground,
     addPoem, updatePoem, removePoem, setPoemHidden,
     undoInfo, undoRemove, dismissUndo,
   };
@@ -1238,10 +1284,29 @@ function ensureShape(d) {
   const settings = { ...SETTINGS_DEFAULTS, ...cleanSettings };
   if (!Array.isArray(settings.cats)) settings.cats = [...SETTINGS_DEFAULTS.cats];
   if (!Array.isArray(settings.hiddenCards)) settings.hiddenCards = [];
+  const rawPoemFont = settings.poemFontSize === "" || settings.poemFontSize == null ? NaN : Number(settings.poemFontSize);
+  settings.poemFontSize = Number.isFinite(rawPoemFont)
+    ? Math.min(POEM_FONT_SIZE_MAX, Math.max(POEM_FONT_SIZE_MIN, Math.round(rawPoemFont)))
+    : POEM_FONT_SIZE_DEFAULT;
+  const rawPoemColor = typeof settings.poemColor === "string" ? settings.poemColor.trim() : "";
+  const poemColorMatch = rawPoemColor.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (poemColorMatch) {
+    let hex = poemColorMatch[1];
+    if (hex.length === 3) hex = hex.split("").map((c) => c + c).join("");
+    settings.poemColor = "#" + hex.toLowerCase();
+  } else {
+    settings.poemColor = defaultPoemColor(settings.theme);
+  }
   if (!settings.pageBgLight && settings.pageBg) settings.pageBgLight = settings.pageBg; // 旧字段迁移
   if (settings.openMode !== "newTab" && settings.openMode !== "current") settings.openMode = "current";
   if (!ICON_SIZE_OPTIONS.some((o) => o.value === settings.iconSize)) settings.iconSize = SETTINGS_DEFAULTS.iconSize;
-  if (typeof settings.bgImage !== "string" || !BACKGROUND_IMAGES.some((b) => b.url === settings.bgImage)) settings.bgImage = "";
+  if (typeof settings.bgImageVersion !== "string") settings.bgImageVersion = "";
+  else settings.bgImageVersion = settings.bgImageVersion.trim();
+  if (settings.bgImage === "custom") {
+    if (!settings.bgImageVersion) settings.bgImage = "";
+  } else if (!BACKGROUND_IMAGES.some((b) => b.url === settings.bgImage)) {
+    settings.bgImage = "";
+  }
   const memoWidgets = normList(d.memoWidgets)
     .filter((w) => typeof w.id === "string" && w.id)
     .map((w) => {
@@ -1287,7 +1352,7 @@ function defaultData() {
     todoWidgets: [],
     historyWidgets: [],
     memoWidgets: [],
-    settings: { ...SETTINGS_DEFAULTS },
+    settings: { ...SETTINGS_DEFAULTS, poemColor: defaultPoemColor(SETTINGS_DEFAULTS.theme) },
     poemLib: { ...POEM_LIB_DEFAULTS, edits: {} },
     layout: { v: 2, cols: [[], [], [], [], []] },
   };

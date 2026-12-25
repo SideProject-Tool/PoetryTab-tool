@@ -16,6 +16,24 @@ export const MEMO_HEIGHT_DEFAULT = 240;
 export const MEMO_HEIGHT_MIN = 200;
 export const MEMO_HEIGHT_MAX = 2000;
 
+/** 诗词标题字号（像素）：默认 27，设置中可调 18-48 */
+export const POEM_FONT_SIZE_DEFAULT = 27;
+export const POEM_FONT_SIZE_MIN = 18;
+export const POEM_FONT_SIZE_MAX = 48;
+
+/** 诗词文字颜色：首次加载按当前主题给一个初始值，之后由用户自定义，不随主题变化 */
+export const POEM_COLOR_LIGHT = "#2d2a26";
+export const POEM_COLOR_DARK = "#f5f0e8";
+export function defaultPoemColor(theme) {
+  const dark =
+    theme === "dark" ||
+    (theme === "sync" &&
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches);
+  return dark ? POEM_COLOR_DARK : POEM_COLOR_LIGHT;
+}
+
 /** 分组磁贴图标大小档位（对应 App.css 的 CSS 变量） */
 export const ICON_SIZE_OPTIONS = [
   { value: "small", label: "小" },

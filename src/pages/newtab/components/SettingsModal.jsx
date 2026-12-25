@@ -10,7 +10,16 @@ import {
   IoArrowUndoOutline as UndoIcon,
   IoCloseOutline as CloseIcon,
 } from "react-icons/io5";
-import { SEARCH_ENGINES, ICON_SIZE_OPTIONS, BACKGROUND_IMAGES } from "../services/constants";
+import {
+  SEARCH_ENGINES,
+  ICON_SIZE_OPTIONS,
+  BACKGROUND_IMAGES,
+  POEM_FONT_SIZE_DEFAULT,
+  POEM_FONT_SIZE_MIN,
+  POEM_FONT_SIZE_MAX,
+  defaultPoemColor,
+} from "../services/constants";
+import { cachedBackgroundUrl, customBackgroundUrl } from "../services/background";
 import { openUrl, getBrowserBookmarks, IS_EXT } from "../../../platform";
 import { parseNetscapeHtml } from "../services/bookmarks";
 import PoemLibManager from "./PoemLibManager";
@@ -108,8 +117,14 @@ export default function SettingsModal({ col, onClose, initialTab = "look" }) {
   const [msg, setMsg] = useState("");
   const [poemDraft, setPoemDraft] = useState(null);
   const [bgHexDraft, setBgHexDraft] = useState(null);
+  const [bgUploading, setBgUploading] = useState(false);
+  const [bgMsg, setBgMsg] = useState("");
+  const [bgError, setBgError] = useState(false);
+  const [customBgUrl, setCustomBgUrl] = useState("");
+  const [bgThumbs, setBgThumbs] = useState({});
   const htmlInputRef = useRef(null);
   const jsonInputRef = useRef(null);
+  const bgInputRef = useRef(null);
 
   const settings = {
     theme: "sync",
@@ -119,20 +134,33 @@ export default function SettingsModal({ col, onClose, initialTab = "look" }) {
     iconSize: "medium",
     hiddenCards: [],
     poemSpace: 0,
+    poemFontSize: POEM_FONT_SIZE_DEFAULT,
+    poemColor: "",
     pageBgLight: "",
     pageBgDark: "",
     bgImage: "",
+    bgImageVersion: "",
     openMode: "current",
     ...(col.data?.settings || {}),
   };
   const hiddenCards = Array.isArray(settings.hiddenCards) ? settings.hiddenCards : [];
   const poemSpace = Math.max(0, Math.round(Number(settings.poemSpace) || 0));
+  const poemFontSize = Math.min(
+    POEM_FONT_SIZE_MAX,
+    Math.max(POEM_FONT_SIZE_MIN, Math.round(Number(settings.poemFontSize) || POEM_FONT_SIZE_DEFAULT))
+  );
+  const poemColor = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(settings.poemColor || "")
+    ? settings.poemColor
+    : defaultPoemColor(settings.theme);
   const colsSetting = settings.cols === "auto" || Number(settings.cols) >= 2 ? settings.cols : "auto";
   const iconSize = ICON_SIZE_OPTIONS.some((o) => o.value === settings.iconSize) ? settings.iconSize : "medium";
   const openMode = settings.openMode === "newTab" ? "newTab" : "current";
   const pageBgLight = (settings.pageBgLight || "").trim();
   const pageBgDark = (settings.pageBgDark || "").trim();
   const bgImage = BACKGROUND_IMAGES.some((b) => b.url === settings.bgImage) ? settings.bgImage : "";
+  const bgImageVersion = typeof settings.bgImageVersion === "string" ? settings.bgImageVersion.trim() : "";
+  const hasCustomBg = Boolean(bgImageVersion);
+  const isCustomBg = settings.bgImage === "custom" && hasCustomBg;
   /* 页面底色：按解析后主题取浅色/深色各自的配置；切换主题时对应底色为空则自动选中第一个 preset */
   const resolvedDark = settings.theme === "dark" || (settings.theme === "sync" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   const activeBg = ((resolvedDark ? settings.pageBgDark : settings.pageBgLight) || "").trim();
@@ -155,6 +183,77 @@ export default function SettingsModal({ col, onClose, initialTab = "look" }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [close]);
+
+  /* 自定义背景缩略图：优先读本机缓存，未命中才按需下载 */
+  useEffect(() => {
+    if (!hasCustomBg) {
+      setCustomBgUrl("");
+      return;
+    }
+    let cancelled = false;
+    let objectUrl = "";
+    (async () => {
+      const url = await customBackgroundUrl({
+        uid: col.uid,
+        version: bgImageVersion,
+        session: col.session,
+      });
+      if (cancelled) {
+        if (url) URL.revokeObjectURL(url);
+        return;
+      }
+      objectUrl = url;
+      setCustomBgUrl(url);
+    })();
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [hasCustomBg, bgImageVersion, col.uid, col.session]);
+
+  /* 内置背景缩略图同样走 Cache Storage，打开设置时不会每次重新下载 */
+  useEffect(() => {
+    let cancelled = false;
+    const ac = new AbortController();
+    const objectUrls = [];
+    (async () => {
+      const entries = await Promise.all(
+        BACKGROUND_IMAGES.map(async (bg) => {
+          const url = await cachedBackgroundUrl(bgThumb(bg.url), ac.signal);
+          if (url) objectUrls.push(url);
+          return [bg.url, url];
+        })
+      );
+      if (cancelled) {
+        objectUrls.forEach((url) => URL.revokeObjectURL(url));
+        return;
+      }
+      setBgThumbs(Object.fromEntries(entries));
+    })();
+    return () => {
+      cancelled = true;
+      ac.abort();
+      objectUrls.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, []);
+
+  const handleBgFile = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    setBgUploading(true);
+    setBgMsg("");
+    setBgError(false);
+    const r = await col.uploadBackground(file);
+    setBgUploading(false);
+    if (r.ok) {
+      setBgMsg("已上传并缓存到本机；记得上传主数据以同步设置");
+      setBgError(false);
+    } else {
+      setBgMsg(r.error || "背景上传失败");
+      setBgError(true);
+    }
+  };
 
   const setTheme = (t) => col.setSettings({ theme: t });
   const setEngine = (k) => col.setSettings({ engine: k });
@@ -437,6 +536,43 @@ export default function SettingsModal({ col, onClose, initialTab = "look" }) {
                 </div>
               </Block>
 
+              <Block label="诗词字号" hint={`顶部诗词标题大小（${POEM_FONT_SIZE_MIN}–${POEM_FONT_SIZE_MAX}px，默认 ${POEM_FONT_SIZE_DEFAULT}px）`}>
+                <div className="settings-range-row">
+                  <input
+                    className="settings-range"
+                    type="range"
+                    min={POEM_FONT_SIZE_MIN}
+                    max={POEM_FONT_SIZE_MAX}
+                    step={1}
+                    value={poemFontSize}
+                    aria-label="诗词标题字号"
+                    onChange={(e) => col.setSettings({ poemFontSize: Number(e.target.value) })}
+                  />
+                  <span className="settings-range-value">{poemFontSize}px</span>
+                  <button
+                    type="button"
+                    className="settings-range-reset"
+                    disabled={poemFontSize === POEM_FONT_SIZE_DEFAULT}
+                    onClick={() => col.setSettings({ poemFontSize: POEM_FONT_SIZE_DEFAULT })}
+                  >
+                    默认
+                  </button>
+                </div>
+              </Block>
+
+              <Block label="诗词颜色" hint="顶部诗词文字颜色；设置后不随主题自动变化">
+                <div className="settings-poem-color">
+                  <input
+                    className="settings-poem-color-input"
+                    type="color"
+                    value={poemColor}
+                    aria-label="诗词文字颜色"
+                    onChange={(e) => col.setSettings({ poemColor: e.target.value })}
+                  />
+                  <span className="settings-poem-color-value">{poemColor.toUpperCase()}</span>
+                </div>
+              </Block>
+
               <Block label="展示类别" hint="至少保留一个">
                 <div className="settings-chips">
                   {CATS.map((cat) => {
@@ -457,30 +593,67 @@ export default function SettingsModal({ col, onClose, initialTab = "look" }) {
                 </div>
               </Block>
 
-              <Block label="背景图片" hint="Unsplash 背景，选中后下载并缓存在浏览器；不经过我方服务器">
+              <Block label="背景图片" hint="内置背景与自定义背景都缓存到本机；未变化不重复下载">
                 <div className="settings-bg-grid">
                   <button
                     type="button"
-                    className={`settings-bg-thumb none${!bgImage ? " on" : ""}`}
-                    aria-pressed={!bgImage}
+                    className={`settings-bg-thumb none${!bgImage && !isCustomBg ? " on" : ""}`}
+                    aria-pressed={!bgImage && !isCustomBg}
                     onClick={() => col.setSettings({ bgImage: "" })}
                   >
                     无图片
                   </button>
-                  {BACKGROUND_IMAGES.map((bg) => (
-                    <button
-                      key={bg.url}
-                      type="button"
-                      className={`settings-bg-thumb${bgImage === bg.url ? " on" : ""}`}
-                      style={{ backgroundImage: `url("${bgThumb(bg.url)}")` }}
-                      aria-label={bg.label}
-                      aria-pressed={bgImage === bg.url}
-                      title={`${bg.label}（Unsplash）`}
-                      onClick={() => col.setSettings({ bgImage: bg.url })}
-                    >
-                      <span className="settings-bg-label">{bg.label}</span>
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    className={`settings-bg-thumb custom${isCustomBg ? " on" : ""}${hasCustomBg ? " has-image" : ""}`}
+                    style={customBgUrl ? { backgroundImage: `url("${customBgUrl}")` } : undefined}
+                    aria-label={hasCustomBg ? "使用自定义背景" : "上传本机图片"}
+                    aria-pressed={isCustomBg}
+                    title={hasCustomBg ? "使用上次上传的自定义背景" : "上传本机图片"}
+                    onClick={() => {
+                      if (hasCustomBg) col.setSettings({ bgImage: "custom" });
+                      else bgInputRef.current?.click();
+                    }}
+                    disabled={bgUploading}
+                  >
+                    {hasCustomBg ? (
+                      <span className="settings-bg-label">自定义</span>
+                    ) : (
+                      <span className="settings-bg-upload-placeholder">
+                        <UploadIcon />
+                        <span>上传</span>
+                      </span>
+                    )}
+                  </button>
+                  {BACKGROUND_IMAGES.map((bg) => {
+                    const thumb = bgThumbs[bg.url] || (typeof caches === "undefined" ? bgThumb(bg.url) : "");
+                    return (
+                      <button
+                        key={bg.url}
+                        type="button"
+                        className={`settings-bg-thumb${bgImage === bg.url ? " on" : ""}`}
+                        style={thumb ? { backgroundImage: `url("${thumb}")` } : undefined}
+                        aria-label={bg.label}
+                        aria-pressed={bgImage === bg.url}
+                        title={`${bg.label}（Unsplash）`}
+                        onClick={() => col.setSettings({ bgImage: bg.url })}
+                      >
+                        <span className="settings-bg-label">{bg.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <input ref={bgInputRef} type="file" accept="image/*" hidden onChange={handleBgFile} />
+                <div className="settings-bg-actions">
+                  <button
+                    type="button"
+                    className="ms-btn"
+                    onClick={() => bgInputRef.current?.click()}
+                    disabled={bgUploading}
+                  >
+                    <UploadIcon /> {bgUploading ? "上传中…" : hasCustomBg ? "更换本机图片" : "上传本机图片"}
+                  </button>
+                  {bgMsg && <span className={`settings-bg-msg${bgError ? " error" : ""}`}>{bgMsg}</span>}
                 </div>
               </Block>
 

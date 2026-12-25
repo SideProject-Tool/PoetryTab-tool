@@ -2,7 +2,7 @@
  * 看板卡片部件：瓷贴（书签/文件夹）+ 三种卡片（分组 / iframe 小部件 / 待办清单）。
  * 纯展示 + 回调，布局与拖拽由 BookmarkBoard 编排。
  */
-import { useState, useEffect, useRef, useMemo, memo } from "react";
+import { useState, useEffect, useRef, useMemo, useLayoutEffect, memo } from "react";
 import {
   IoOpenOutline as OpenIcon,
   IoTrashOutline as TrashIcon,
@@ -20,6 +20,7 @@ import {
 import { openUrl, openHistoryPage, IS_EXT, getHistory } from "../../../../platform";
 import Popover from "./Popover";
 import MemoMarkdown from "./MemoMarkdown";
+import { formatMemoSelection } from "./memoFormat";
 import { safeUrl, genId } from "../../services/collection";
 import { TODO_TONES, MEMO_TEXT_MAX, MEMO_HEIGHT_DEFAULT, MEMO_HEIGHT_MIN, MEMO_HEIGHT_MAX } from "../../services/constants";
 
@@ -1042,8 +1043,19 @@ const MemoWidgetBase = ({ widget, text = "", onTextChange, onRemove, onUpdate, m
   const [hDraft, setHDraft] = useState(null);
   const [editing, setEditing] = useState(null);
   const previewRef = useRef(null);
+  const textareaRef = useRef(null);
+  const pendingSelectionRef = useRef(null);
   const value = typeof text === "string" ? text : "";
   const showEditor = editing === null ? !value.trim() : editing;
+  useLayoutEffect(() => {
+    const pending = pendingSelectionRef.current;
+    if (!pending) return;
+    pendingSelectionRef.current = null;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(pending.start, pending.end);
+  }, [value]);
   const conflict = memoSaveState === "conflict";
   const saving = memoSaveState === "pending" || memoSaveState === "saving";
   const bg = memoBgColor(widget.bg);
@@ -1088,6 +1100,54 @@ const MemoWidgetBase = ({ widget, text = "", onTextChange, onRemove, onUpdate, m
     window.setTimeout(() => {
       if (card && !card.contains(document.activeElement)) setEditing(false);
     }, 0);
+  };
+  const handleEditorKeyDown = (e) => {
+    if (e.repeat || e.isComposing || e.nativeEvent?.isComposing || e.keyCode === 229) return;
+    if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+
+    let action = "";
+    if (!e.shiftKey) {
+      if (e.code === "KeyB") action = "bold";
+      else if (e.code === "KeyI") action = "italic";
+      else if (e.code === "KeyE") action = "code";
+      else if (e.code === "KeyK") action = "link";
+    } else if (e.code === "KeyX") {
+      action = "strike";
+    } else if (e.code === "Digit7" || e.code === "Numpad7") {
+      action = "ol";
+    } else if (e.code === "Digit8" || e.code === "Numpad8") {
+      action = "ul";
+    } else if (e.code === "Digit9" || e.code === "Numpad9") {
+      action = "quote";
+    }
+    if (!action) return;
+
+    const el = textareaRef.current;
+    if (!el) return;
+    const result = formatMemoSelection(value, el.selectionStart, el.selectionEnd, action);
+    if (!result) return;
+
+    e.preventDefault();
+    setEditing(true);
+    pendingSelectionRef.current = { start: result.selectionStart, end: result.selectionEnd };
+    el.focus();
+    el.setSelectionRange(result.start, result.end);
+
+    // 优先用原生插入保留撤销栈；若环境不支持/未触发 input，再走受控状态回退
+    let inputFired = false;
+    const markInput = () => {
+      inputFired = true;
+    };
+    el.addEventListener("input", markInput, true);
+    try {
+      if (typeof document.execCommand === "function") document.execCommand("insertText", false, result.text);
+    } catch {
+      /* fallback below */
+    }
+    el.removeEventListener("input", markInput, true);
+    if (!inputFired && onTextChange) {
+      onTextChange(widget.id, value.slice(0, result.start) + result.text + value.slice(result.end));
+    }
   };
   return (
     <div className={`board-widget board-widget-memo${menu ? " chrome-pinned" : ""}`} style={cardStyle}>
@@ -1197,12 +1257,15 @@ const MemoWidgetBase = ({ widget, text = "", onTextChange, onRemove, onUpdate, m
         {showEditor ? (
           <textarea
             className="board-memo-textarea"
+            ref={textareaRef}
             value={value}
             maxLength={MEMO_TEXT_MAX}
             placeholder="写点什么…（内容会自动同步）"
             spellCheck={false}
             aria-label="备忘录"
+            title="Markdown 快捷键：⌘/Ctrl+B 加粗、I 斜体、E 行内代码、K 链接；⌘/Ctrl+Shift+X 删除线、7/8/9 列表/引用"
             autoFocus={editing === true}
+            onKeyDown={handleEditorKeyDown}
             onChange={(e) => {
               setEditing(true);
               onTextChange && onTextChange(widget.id, e.target.value);

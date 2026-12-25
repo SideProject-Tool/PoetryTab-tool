@@ -3,9 +3,18 @@ import "./App.css";
 import BookmarkBoard from "./components/BookmarkBoard";
 import SettingsPanel from "./components/SettingsPanel";
 import { useCollection } from "./hooks/useCollection";
-import { THEME_NAMES, SEARCH_ENGINES, BACKGROUND_IMAGES } from "./services/constants";
+import {
+  THEME_NAMES,
+  SEARCH_ENGINES,
+  BACKGROUND_IMAGES,
+  POEM_FONT_SIZE_DEFAULT,
+  POEM_FONT_SIZE_MIN,
+  POEM_FONT_SIZE_MAX,
+  defaultPoemColor,
+} from "./services/constants";
 import { useContentEngine } from "./hooks/useContentEngine";
 import { flattenForSearch } from "./services/collection";
+import { cachedBackgroundUrl, customBackgroundUrl } from "./services/background";
 import { openUrl } from "../../platform";
 import { IoSearchOutline as SearchIcon, IoCloseOutline as CloseIcon } from "react-icons/io5";
 
@@ -50,28 +59,7 @@ class ErrorBoundary extends Component {
   }
 }
 
-const BG_CACHE_NAME = "pt-bg-images-v1";
 const BG_URL_SET = new Set(BACKGROUND_IMAGES.map((b) => b.url));
-
-/** 取背景图片的本地 Blob URL：先读 Cache Storage，未命中再从 Unsplash 下载并缓存 */
-async function cachedBackgroundUrl(url, signal) {
-  if (typeof caches === "undefined") return "";
-  try {
-    const cache = await caches.open(BG_CACHE_NAME);
-    let res = await cache.match(url);
-    if (!res) {
-      res = await fetch(url, { mode: "cors", cache: "no-store", signal });
-      if (!res.ok) return "";
-      const copy = res.clone();
-      try {
-        await cache.put(url, copy);
-      } catch { /* 缓存容量不足时仍可使用本次下载结果 */ }
-    }
-    return URL.createObjectURL(await res.blob());
-  } catch {
-    return "";
-  }
-}
 
 export default function App() {
   const col = useCollection();
@@ -83,10 +71,27 @@ export default function App() {
       cats: ["i"],
       openMode: "current",
       iconSize: "medium",
+      poemFontSize: POEM_FONT_SIZE_DEFAULT,
+      poemColor: "",
+      bgImageVersion: "",
       ...(col.data?.settings || {}),
     }),
     [col.data]
   );
+
+  const poemFontSize = Math.min(
+    POEM_FONT_SIZE_MAX,
+    Math.max(POEM_FONT_SIZE_MIN, Math.round(Number(settings.poemFontSize) || POEM_FONT_SIZE_DEFAULT))
+  );
+  const poemColor = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(settings.poemColor || "")
+    ? settings.poemColor
+    : defaultPoemColor(settings.theme);
+  const poemWrapStyle = {
+    color: poemColor,
+    ...(settings.poemSpace > 0
+      ? { minHeight: `${Math.min(600, Math.max(0, Math.round(settings.poemSpace)))}px`, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }
+      : {}),
+  };
 
   /* 主题：由收藏设置驱动（跟随系统 / 浅色 / 深色） */
   const applyTheme = useCallback((t) => {
@@ -123,9 +128,11 @@ export default function App() {
     return () => mq.removeEventListener("change", apply);
   }, [settings.theme, settings.pageBgLight, settings.pageBgDark]);
 
-  /* 背景图片：优先读浏览器 Cache Storage，未命中再从 Unsplash 下载并缓存；不使用我方服务器 */
+  /* 背景图片：内置 Unsplash 与自定义背景都先读本机 Cache Storage；
+     版本未变化时刷新不请求网络，新浏览器首次才下载 */
   useEffect(() => {
-    const imageUrl = BG_URL_SET.has(settings.bgImage) ? settings.bgImage : "";
+    const presetUrl = BG_URL_SET.has(settings.bgImage) ? settings.bgImage : "";
+    const customVersion = settings.bgImage === "custom" ? settings.bgImageVersion : "";
     const targets = [document.documentElement, document.body];
     const clear = () => {
       for (const el of targets) {
@@ -138,18 +145,26 @@ export default function App() {
       document.documentElement.removeAttribute("data-bg-image");
     };
     clear();
-    if (!imageUrl) return;
+    if (!presetUrl && !customVersion) return;
     let cancelled = false;
     let objectUrl = "";
     const ac = new AbortController();
     (async () => {
-      const cached = await cachedBackgroundUrl(imageUrl, ac.signal);
+      const cached = presetUrl
+        ? await cachedBackgroundUrl(presetUrl, ac.signal)
+        : await customBackgroundUrl({
+            uid: col.uid,
+            version: customVersion,
+            session: col.session,
+            signal: ac.signal,
+          });
       if (cancelled || ac.signal.aborted) {
         if (cached) URL.revokeObjectURL(cached);
         return;
       }
       objectUrl = cached;
-      const src = cached || imageUrl;
+      const src = cached || presetUrl;
+      if (!src) return;
       for (const el of targets) {
         el.style.backgroundImage = `linear-gradient(var(--pt-bg-veil), var(--pt-bg-veil)), url("${src}")`;
         el.style.backgroundSize = "cover";
@@ -165,7 +180,7 @@ export default function App() {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       clear();
     };
-  }, [settings.bgImage]);
+  }, [settings.bgImage, settings.bgImageVersion, col.uid, col.session]);
 
   useEffect(() => {
     document.title = "Poetry-Tab";
@@ -233,13 +248,9 @@ export default function App() {
         className="pc-poem-wrap"
         onClick={rotatePoem}
         title="点一下换一首"
-        style={
-          settings.poemSpace > 0
-            ? { minHeight: `${Math.min(600, Math.max(0, Math.round(settings.poemSpace)))}px`, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }
-            : undefined
-        }
+        style={poemWrapStyle}
       >
-        <div id="pc-poem" className={poemFading ? "fading" : ""}>
+        <div id="pc-poem" className={poemFading ? "fading" : ""} style={{ fontSize: `${poemFontSize}px` }}>
           {poem ? poem.title : ""}
         </div>
         <div className="pc-poem-hint">

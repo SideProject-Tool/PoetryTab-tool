@@ -158,6 +158,7 @@ function parseBlocks(input) {
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) {
+      blocks.push({ type: "blank" });
       i += 1;
       continue;
     }
@@ -237,6 +238,9 @@ function parseBlocks(input) {
     blocks.push({ type: "paragraph", text: paraLines.join("\n").trim() });
   }
 
+  // 保留正文中间的空行；只裁掉首尾空白行，避免末尾换行撑出空白
+  while (blocks.length && blocks[0].type === "blank") blocks.shift();
+  while (blocks.length && blocks[blocks.length - 1].type === "blank") blocks.pop();
   return blocks;
 }
 
@@ -246,6 +250,9 @@ function renderBlocks(blocks, prefix = "md") {
 
     if (block.type === "paragraph") {
       return <p key={key}>{parseInline(block.text, key)}</p>;
+    }
+    if (block.type === "blank") {
+      return <div key={key} className="md-blank-line" aria-hidden="true" />;
     }
     if (block.type === "heading") {
       const Tag = `h${block.level}`;
